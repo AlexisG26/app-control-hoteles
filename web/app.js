@@ -1367,7 +1367,7 @@ function quoteSheet(h, base) {
     <div class="row"><label>RTN<input id="q-rtn" value="" inputmode="numeric" autocomplete="off"></label><label>Contacto<input id="q-ct" value="" autocomplete="off"></label></div>
     <div class="row"><label>Teléfono<input id="q-ph" type="tel" inputmode="tel" value=""></label><label>Correo<input id="q-em" type="email" inputmode="email" value="" autocomplete="off"></label></div>
     <h3 style="font-size:17px">Habitaciones</h3>
-    <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `Hasta ${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
+    <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b>
       <label class="qprice">Precio/noche (L)<input type="number" min="0" step="any" inputmode="decimal" data-qp="${esc(t)}" value="${price[t]}"></label></div>
       <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div>
       <label class="qdesc">Descripción (opcional)<textarea rows="2" data-qd="${esc(t)}" maxlength="240" placeholder="Ej. Incluye desayuno, WiFi y aire acondicionado">${esc(desc[t])}</textarea></label></li>`).join('')}</ul>
@@ -1387,8 +1387,8 @@ function quoteSheet(h, base) {
     const calc = () => {
       const its = items(); const per = its.reduce((a, i) => a + i.qty * i.price, 0);
       const n = withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1;
-      const rooms = its.reduce((a, i) => a + i.qty, 0), ppl = its.reduce((a, i) => a + i.qty * (info.capacity?.[i.type] || 0), 0);
-      $('qcalc').innerHTML = its.length ? `${rooms} habitación${rooms === 1 ? '' : 'es'}${ppl ? ` · hasta ${ppl} personas` : ''} · ${fmt(per)} por noche${withDates ? ` · ${n} noche${n === 1 ? '' : 's'} · <b>Total ${fmt(per * n)}</b>` : ''}` : 'Agrega habitaciones con + .';
+      const rooms = its.reduce((a, i) => a + i.qty, 0);
+      $('qcalc').innerHTML = its.length ? `${rooms} habitación${rooms === 1 ? '' : 'es'} · ${fmt(per)} por noche${withDates ? ` · ${n} noche${n === 1 ? '' : 's'} · <b>Total ${fmt(per * n)}</b>` : ''}` : 'Agrega habitaciones con + .';
     };
     const setD = (v) => { withDates = v; $('qd-0').setAttribute('aria-pressed', String(!v)); $('qd-1').setAttribute('aria-pressed', String(v)); $('qcalw').hidden = !v; calc(); };
     $('qd-0').onclick = () => setD(false); $('qd-1').onclick = () => setD(true);
@@ -1465,11 +1465,12 @@ async function quoteCanvas(h, q) {
     rows.forEach(([k, v], i) => { text(k, bx + 3.5, 58.5 + i * 4.6, { size: 8.4, color: MUT }); text(v || '—', bx + 27, 58.5 + i * 4.6, { size: 8.4, w: 700, max: CW / 2 - 33 }); });
   };
   const its = q.items || [];
-  const rooms = its.reduce((a, i) => a + i.qty, 0), ppl = its.reduce((a, i) => a + i.qty * (info.capacity?.[i.type] || 0), 0);
+  const rooms = its.reduce((a, i) => a + i.qty, 0);
+  const roomsTxt = `${rooms} (${its.map((i) => `${i.qty} ${i.type.toLowerCase()}${i.qty === 1 ? '' : 's'}`).join(', ')})`;
   box(L, 'CLIENTE', [['Empresa', q.client_name], ['RTN', q.client_rtn], ['Contacto', q.contact], ['Teléfono', q.phone], ['Correo', q.email]]);
   box(L + CW / 2 + 2.5, 'ESTADÍA', q.check_in
-    ? [['Entrada', longDate(q.check_in, true) + ', 2:00 p. m.'], ['Salida', longDate(q.check_out, true) + ', 11:00 a. m.'], ['Noches', String(q.nights)], ['Habitaciones', `${rooms}${ppl ? ` (hasta ${ppl} personas)` : ''}`], ['Motivo', q.notes]]
-    : [['Entrada', 'Por definir'], ['Salida', 'Por definir'], ['Noches', 'Precio por noche'], ['Habitaciones', `${rooms}${ppl ? ` (hasta ${ppl} personas)` : ''}`], ['Motivo', q.notes]]);
+    ? [['Entrada', longDate(q.check_in, true) + ', 2:00 p. m.'], ['Salida', longDate(q.check_out, true) + ', 11:00 a. m.'], ['Noches', String(q.nights)], ['Habitaciones', roomsTxt], ['Motivo', q.notes]]
+    : [['Entrada', 'Por definir'], ['Salida', 'Por definir'], ['Noches', 'Precio por noche'], ['Habitaciones', roomsTxt], ['Motivo', q.notes]]);
   // Tabla
   let y = 87;
   const cols = [[L, 8, 'center', '#'], [L + 8, 76, 'left', 'Descripción'], [L + 84, 18, 'center', 'Hab.'], [L + 102, 18, 'center', 'Noches'], [L + 120, 29, 'right', 'Precio/noche'], [L + 149, CW - 149, 'right', 'Subtotal']];
@@ -1478,8 +1479,7 @@ async function quoteCanvas(h, q) {
   y += 8;
   const money2 = (v) => 'L ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   its.forEach((it, i) => {
-    const cap = info.capacity?.[it.type];
-    const sub = [cap ? `Hasta ${cap} persona${cap === 1 ? '' : 's'}` : '', it.desc || ''].filter(Boolean).join(' · ');
+    const sub = it.desc || '';
     const subL = sub ? wrap(sub, 72, 7.4) : [];
     const rh = Math.max(11, 7.5 + subL.length * 3.3 + 2);
     if (i % 2) { g.fillStyle = '#faf8f3'; g.fillRect(x(L), x(y), x(CW), x(rh)); }
