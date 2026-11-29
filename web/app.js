@@ -1328,28 +1328,28 @@ function quoteSheet(h, base) {
   const types = roomTypes(h).length ? roomTypes(h) : Object.keys(info.prices || {});
   const qty = Object.fromEntries(types.map((t) => [t, base ? (base.items.find((i) => i.type === t)?.qty || 0) : 0]));
   const price = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.price ?? info.prices?.[t] ?? '']));
-  const desc = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.desc || LS.get(`ch-qdesc-${h.id}-${t}`, '')]));
+  const desc = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.desc || '']));
   const today = hnDate();
-  sheet(`<h3>Nueva cotización</h3>
-    <label>Cliente o empresa<input id="q-n" value="${esc(base?.client_name || '')}" autocomplete="off"></label>
-    <div class="row"><label>RTN<input id="q-rtn" value="${esc(base?.client_rtn || '')}" inputmode="numeric" autocomplete="off"></label><label>Contacto<input id="q-ct" value="${esc(base?.contact || '')}" autocomplete="off"></label></div>
-    <div class="row"><label>Teléfono<input id="q-ph" type="tel" inputmode="tel" value="${esc(base?.phone || '')}"></label><label>Correo<input id="q-em" type="email" inputmode="email" value="${esc(base?.email || '')}" autocomplete="off"></label></div>
+  sheet(`<h3>Nueva cotización</h3>${base ? `<p class="hint">Copia de ${esc(base.number)}: solo habitaciones, precios y descripciones. Los datos del cliente y el motivo van en blanco.</p>` : ''}
+    <label>Cliente o empresa<input id="q-n" value="" autocomplete="off"></label>
+    <div class="row"><label>RTN<input id="q-rtn" value="" inputmode="numeric" autocomplete="off"></label><label>Contacto<input id="q-ct" value="" autocomplete="off"></label></div>
+    <div class="row"><label>Teléfono<input id="q-ph" type="tel" inputmode="tel" value=""></label><label>Correo<input id="q-em" type="email" inputmode="email" value="" autocomplete="off"></label></div>
     <h3 style="font-size:17px">Habitaciones</h3>
     <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `Hasta ${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
       <label class="qprice">Precio/noche (L)<input type="number" min="0" step="any" inputmode="decimal" data-qp="${esc(t)}" value="${price[t]}"></label></div>
       <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div>
       <label class="qdesc">Descripción (opcional)<textarea rows="2" data-qd="${esc(t)}" maxlength="240" placeholder="Ej. Incluye desayuno, WiFi y aire acondicionado">${esc(desc[t])}</textarea></label></li>`).join('')}</ul>
     <h3 style="font-size:17px">Fechas</h3>
-    <div class="seg" role="group" aria-label="Fechas"><button type="button" id="qd-0" aria-pressed="${!base?.check_in}">Precio por noche</button><button type="button" id="qd-1" aria-pressed="${!!base?.check_in}">Con fechas</button></div>
-    <div id="qcalw" ${base?.check_in ? '' : 'hidden'}><div id="qcal"></div></div>
+    <div class="seg" role="group" aria-label="Fechas"><button type="button" id="qd-0" aria-pressed="true">Precio por noche</button><button type="button" id="qd-1" aria-pressed="false">Con fechas</button></div>
+    <div id="qcalw" hidden><div id="qcal"></div></div>
     <div class="calc" id="qcalc"></div>
     <details><summary>Notas y condiciones</summary>
-      <label>Nota para el cliente (opcional)<input id="q-no" value="${esc(base?.notes || '')}" placeholder="Ej. Visita de personal técnico"></label>
-      <label>Condiciones<textarea id="q-cd" rows="6">${esc(base?.conditions || info.conditions || '')}</textarea></label></details>
+      <label>Nota para el cliente (opcional)<input id="q-no" value="" placeholder="Ej. Visita de personal técnico"></label>
+      <label>Condiciones<textarea id="q-cd" rows="6">${esc(info.conditions || '')}</textarea></label></details>
     <div class="err" id="err"></div>
     <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Crear y generar PDF</button></div>`, () => {
     $('c').onclick = closeSheet;
-    let withDates = !!base?.check_in, st = base?.check_in && base.check_in >= today ? base.check_in : addDays(today, 1), en = base?.check_out && base.check_in >= today ? base.check_out : addDays(today, 2);
+    let withDates = false, st = addDays(today, 1), en = addDays(today, 2);
     stayCalendar($('qcal'), { start: st, end: en, mode: 'range', maxNights: 365, onChange: (a, b) => { st = a; en = b; calc(); } });
     const items = () => types.map((t) => ({ type: t, qty: Math.max(0, Math.floor(+$('sheetHost').querySelector(`[data-qq="${t}"]`).value || 0)), price: +$('sheetHost').querySelector(`[data-qp="${t}"]`).value || 0, desc: $('sheetHost').querySelector(`[data-qd="${t}"]`).value.trim() || undefined })).filter((i) => i.qty > 0);
     const calc = () => {
@@ -1373,7 +1373,6 @@ function quoteSheet(h, base) {
       const body = { client_name: $('q-n').value, client_rtn: $('q-rtn').value, contact: $('q-ct').value, phone: $('q-ph').value, email: $('q-em').value, items: its, notes: $('q-no').value, conditions: $('q-cd').value };
       if (withDates) Object.assign(body, { check_in: st, check_out: en });
       const res = await api('POST', `/api/hotels/${h.id}/quotes`, body);
-      its.forEach((i) => LS.set(`ch-qdesc-${h.id}-${i.type}`, i.desc || ''));
       const q = { ...body, id: res.id, number: res.number, total: res.total, valid_until: res.valid_until, created_at: Date.now(), nights: withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1, created_by_name: me.user.name, status: 'enviada' };
       act.next = () => quoteActions(h, q);
       shareQuotePdf(h, q).catch(() => {});
