@@ -841,6 +841,7 @@ test('cotizaciones: numeración consecutiva, total por noches y solo contabilida
   const a = await api('POST', '/api/hotels/prado/quotes', { token: owner, body });
   assert.equal(a.status, 200, JSON.stringify(a.data));
   assert.match(a.data.number, /^PA-\d{4}-\d{4}$/);
+  assert.ok(Number(a.data.number.slice(-4)) >= 348, a.data.number);
   assert.equal(a.data.total, 9900);
   const b = await api('POST', '/api/hotels/prado/quotes', { token: conta, body: { ...body, check_in: '2026-12-07', check_out: '2026-12-10' } });
   assert.equal(b.status, 200, JSON.stringify(b.data));

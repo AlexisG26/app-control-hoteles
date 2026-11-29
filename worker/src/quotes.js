@@ -43,8 +43,9 @@ export async function createQuote(env, user, hotelId, b) {
   const year = Number(today.slice(0, 4));
   const validUntil = addDays(today, Math.max(1, Number(h.info.valid_days) || 15));
   for (let attempt = 0; attempt < 5; attempt++) {
-    const last = await env.DB.prepare('SELECT MAX(seq) AS s FROM quotes WHERE hotel_id = ? AND year = ?').bind(hotelId, year).first();
-    const seq = (last?.s || 0) + 1;
+    // Consecutivo continuo (no se reinicia cada año) y desde el número inicial del hotel
+    const last = await env.DB.prepare('SELECT MAX(seq) AS s FROM quotes WHERE hotel_id = ?').bind(hotelId).first();
+    const seq = Math.max((last?.s || 0) + 1, Number(h.info.start_seq) || 1);
     const number = `${h.info.prefix || hotelId.slice(0, 2).toUpperCase()}-${year}-${String(seq).padStart(4, '0')}`;
     try {
       const r = await env.DB.prepare(
