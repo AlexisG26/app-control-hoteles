@@ -87,5 +87,6 @@ export async function historyDetail(env, user, stayId) {
       WHERE (a.entity = 'stay' AND a.entity_id = ?) OR (a.entity = 'sale' AND a.entity_id IN (SELECT CAST(id AS TEXT) FROM sales WHERE stay_id = ?))
       ORDER BY a.ts`,
   ).bind(String(s.id), s.id).all();
-  return { stay: s, sales, log };
+  const { results: docs } = await env.DB.prepare('SELECT id, kind, created_at FROM stay_docs WHERE stay_id = ? ORDER BY kind').bind(s.id).all();
+  return { stay: s, sales, log, docs };
 }

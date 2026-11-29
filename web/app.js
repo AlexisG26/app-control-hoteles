@@ -149,6 +149,7 @@ const ICON = {
   grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   chart: '<path d="M4 20h16M7 16v-4M12 16V8M17 16v-7"/>',
   history: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><path d="M12 8v4l3 2"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.5M17.5 19a5 5 0 0 0-2.5-4.3"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
@@ -221,8 +222,8 @@ async function act(btn, fn, okMsg) {
   const err = $('err');
   if (err) err.textContent = '';
   btn.disabled = true;
-  try { await fn(); closeSheet(); if (okMsg) toast(okMsg); await softRefresh(); }
-  catch (e) { if (err) err.textContent = e.message; else toast(e.message); btn.disabled = false; }
+  try { await fn(); closeSheet(); if (okMsg) toast(okMsg); await softRefresh(); if (act.next) { const n = act.next; act.next = null; n(); } }
+  catch (e) { act.next = null; if (err) err.textContent = e.message; else toast(e.message); btn.disabled = false; }
 }
 
 function payFields(h) {
@@ -759,11 +760,13 @@ function roomSheet(h, r) {
       <div class="row" id="g-h" hidden><label>Horas<input id="f-h" type="number" min="1" value="${LS.get('ch-hours', 3)}" inputmode="numeric"></label>
         <label>Monto a cobrar (L)<input id="f-hm" type="number" min="0" step="any" inputmode="decimal" value="${LS.get('ch-hamt', '')}"></label></div>
       ${payFields(h)}
+      ${h.guest_docs ? idCaptureFields() : ''}
       <div class="calc" id="calc"></div><div class="err" id="err"></div>
       <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Registrar entrada</button></div>
       ${dirtyBtn(h)}
       ${issueBtn}`, () => {
       bindDirty(h, r);
+      if (h.guest_docs) bindIdCapture();
       let hourly = false;
       let roomType = roomTypes(h)[0] || null;
       // Varios días: noches, fecha de salida y atajos se mantienen sincronizados
@@ -845,9 +848,12 @@ function roomSheet(h, r) {
           // Entró días atrás: se registra desde ese día (las noches y el cobro cuentan desde la entrada real)
           if (addDays(startD, +$('f-n').value) <= hnDate()) throw new Error('La salida debe ser después de hoy. Para reservas ya terminadas usa Contabilidad → Registrar reserva de días anteriores.');
           Object.assign(b, { date: startD });
-          return api('POST', `/api/hotels/${h.id}/past-stay`, b);
+          const res = await api('POST', `/api/hotels/${h.id}/past-stay`, b);
+          if (h.guest_docs) await afterCheckinDocs(h, r, res.stay_id, b.guest);
+          return res;
         }
-        await api('POST', `/api/hotels/${h.id}/checkin`, b);
+        const res = await api('POST', `/api/hotels/${h.id}/checkin`, b);
+        if (h.guest_docs) await afterCheckinDocs(h, r, res.stay_id, b.guest);
       }, `Entrada registrada en la ${r.number}`);
     });
   } else if (r.status === 'ocupada') {
@@ -855,6 +861,7 @@ function roomSheet(h, r) {
     sheet(`<h3>Hab. ${esc(r.number)}${isH ? ' · por hora' : ''}</h3>
       <p><b>${esc(r.guest)}</b></p>
       <p class="hint">Entró ${hnShort(r.check_in_at)} ${hnTime(r.check_in_at)} · ${isH ? 'Hasta las ' + hnTime(r.due_out_at) + ' (salida manual)' : 'Salida automática ' + hnDay(r.due_out_at) + ', ' + hnTime(r.due_out_at)}${r.pay === 'Pendiente' ? ' · Pago pendiente' : r.pay ? ' · Pagó con ' + esc(r.pay) : ''}</p>
+      ${h.guest_docs ? docsBox(r) : ''}
       ${accountBox(r)}
       ${r.pending_balance > 0 ? `<button class="btn" id="payNow">Debe ${fmt(r.pending_balance)} · Registrar pago</button>` : ''}
       ${extendForm(h, r, isH)}
@@ -867,6 +874,7 @@ function roomSheet(h, r) {
       ${issueBtn}`, () => {
       bindExtend(h, r, isH, r.due_out_at, r.stay_id, isH ? 'Tiempo agregado' : 'Estadía extendida');
       $('edit').onclick = () => editStaySheet(h, r);
+      if (h.guest_docs) bindDocsBox(h, r);
       $('cancel').onclick = () => cancelStaySheet(h, r);
       $('c').onclick = closeSheet;
       $('issue').onclick = () => issueSheet(h, r);
@@ -1117,6 +1125,121 @@ function accountBox(r) {
     <div><span>Pagado</span><b>${fmt(r.paid_total)}</b><small>${paidNights} noche${paidNights === 1 ? '' : 's'} de ${fmt(r.stay_total)}</small></div>
     <div class="${diff < -0.009 ? 'owe' : 'ok'}"><span>${diff < -0.009 ? 'Debe a hoy' : 'Al día'}</span><b>${fmt(Math.abs(diff < -0.009 ? diff : r.stay_total - r.paid_total))}</b><small>${diff < -0.009 ? 'por noches ya pasadas' : r.stay_total - r.paid_total > 0.009 ? 'falta por noches que vienen' : 'todo pagado'}</small></div>
   </div>`;
+}
+
+// ---------------- Cédula y firma del huésped (soportes de la reserva) ----------------
+function idCaptureFields(prefix = 'id') {
+  return `<div class="stack docs-cap"><h3 style="font-size:17px">Cédula del huésped</h3>
+    <div class="capgrid">${[['f', 'Frente'], ['r', 'Reverso']].map(([k, l]) => `
+      <label class="capbox" id="${prefix}-${k}-box"><input type="file" id="${prefix}-${k}" accept="image/*" capture="environment" hidden>
+        <img id="${prefix}-${k}-img" alt="" hidden><span>${icon('camera')}<b>${l}</b><small>Tomar foto</small></span></label>`).join('')}</div>
+    <p class="hint">Toma la foto de la cédula (o pasaporte) con buena luz. Queda guardada como soporte de esta reserva.</p></div>`;
+}
+function bindIdCapture(prefix = 'id') {
+  for (const k of ['f', 'r']) {
+    $(`${prefix}-${k}`).onchange = () => {
+      const f = $(`${prefix}-${k}`).files[0];
+      if (!f) return;
+      const img = $(`${prefix}-${k}-img`); img.src = URL.createObjectURL(f); img.hidden = false;
+      $(`${prefix}-${k}-box`).classList.add('has');
+    };
+  }
+}
+async function uploadDoc(stayId, kind, file) {
+  const fd = new FormData();
+  fd.append('kind', kind);
+  fd.append('file', kind === 'firma' ? file : await shrink(file, 1800));
+  return api('POST', `/api/stays/${stayId}/docs`, fd);
+}
+async function uploadIdPhotos(stayId, prefix = 'id') {
+  let n = 0;
+  for (const [k, kind] of [['f', 'cedula_frente'], ['r', 'cedula_reverso']]) {
+    const f = $(`${prefix}-${k}`)?.files[0];
+    if (f) { await uploadDoc(stayId, kind, f); n++; }
+  }
+  return n;
+}
+// Después de registrar la entrada: sube la cédula y abre la firma del huésped
+async function afterCheckinDocs(h, r, stayId, guest) {
+  try { await uploadIdPhotos(stayId); } catch (e) { setTimeout(() => toast('La entrada quedó registrada, pero la cédula no se subió: agrégala desde la habitación.'), 2700); }
+  act.next = () => signSheet(h, { ...r, stay_id: stayId, guest });
+}
+function docsBox(r) {
+  return `<div class="acct docs">
+    <div class="${r.id_docs ? 'ok' : 'owe'}"><span>Cédula</span><b>${r.id_docs ? `✓ ${r.id_docs} foto${r.id_docs === 1 ? '' : 's'}` : 'Falta'}</b><button class="mini" id="d-id">${r.id_docs ? 'Ver o cambiar' : 'Tomar foto'}</button></div>
+    <div class="${r.signed ? 'ok' : 'owe'}"><span>Firma</span><b>${r.signed ? '✓ Firmada' : 'Falta'}</b><button class="mini" id="d-sign">${r.signed ? 'Ver' : 'Firmar ahora'}</button></div>
+  </div>`;
+}
+function bindDocsBox(h, r) {
+  $('d-id').onclick = () => idSheet(h, r);
+  $('d-sign').onclick = () => (r.signed ? docsViewer(h, r) : signSheet(h, r));
+}
+async function idSheet(h, r) {
+  const docs = await api('GET', `/api/stays/${r.stay_id}/docs`);
+  sheet(`<h3>Cédula · Hab. ${esc(r.number)}</h3><p><b>${esc(r.guest)}</b></p>
+    ${docs.filter((d) => d.kind !== 'firma').length ? `<div class="docs-view" id="dv"></div><p class="hint">Si tomas otra foto, reemplaza la anterior.</p>` : ''}
+    ${idCaptureFields('ix')}
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Volver</button><button class="btn" id="ok">Guardar fotos</button></div>`, () => {
+    bindIdCapture('ix');
+    $('c').onclick = () => roomSheet(h, r);
+    loadDocImages($('dv'), docs.filter((d) => d.kind !== 'firma'));
+    $('ok').onclick = (e) => act(e.target, async () => {
+      if (!$('ix-f').files[0] && !$('ix-r').files[0]) throw new Error('Toma al menos una foto.');
+      await uploadIdPhotos(r.stay_id, 'ix');
+    }, 'Cédula guardada');
+  });
+}
+async function loadDocImages(host, docs) {
+  if (!host) return;
+  host.innerHTML = docs.map((d) => `<figure><img data-doc="${d.id}" alt="${esc(d.label || '')}"><figcaption>${esc(d.label || '')}${d.created_by_name ? ' · ' + esc(d.created_by_name) : ''}</figcaption></figure>`).join('');
+  for (const img of host.querySelectorAll('[data-doc]')) {
+    try { const res = await api('GET', `/api/docs/${img.dataset.doc}`, undefined, { raw: true }); img.src = URL.createObjectURL(await res.blob()); }
+    catch { img.alt = 'No se pudo cargar'; }
+  }
+}
+async function docsViewer(h, r) {
+  const docs = await api('GET', `/api/stays/${r.stay_id}/docs`);
+  sheet(`<h3>Soportes · Hab. ${esc(r.number)}</h3><p><b>${esc(r.guest)}</b></p>
+    <div class="docs-view" id="dv"></div>
+    <div class="row"><button class="btn ghost" id="c">Volver</button><button class="btn ghost" id="again">Firmar de nuevo</button></div>`, () => {
+    $('c').onclick = () => roomSheet(h, r);
+    $('again').onclick = () => signSheet(h, r);
+    loadDocImages($('dv'), docs);
+  });
+}
+// Firma digital: el huésped firma con el dedo en la pantalla
+function signSheet(h, r) {
+  const nights = r.nights ? `${r.nights} noche${r.nights === 1 ? '' : 's'}` : '';
+  sheet(`<h3>Firma del huésped</h3>
+    <div class="sign-sum"><b>${esc(h.name)} · Hab. ${esc(r.number)}</b><br>${esc(r.guest || '')}${r.check_in_at ? ` · entrada ${hnShort(r.check_in_at)}` : ''}${r.due_out_at ? ` · salida ${hnShort(r.due_out_at)} ${hnTime(r.due_out_at)}` : ''}${nights ? ' · ' + nights : ''}</div>
+    <p class="hint">Con mi firma confirmo mis datos y acepto las condiciones de hospedaje (salida a las ${esc(h.checkout_time)}).</p>
+    <div class="sigpad"><canvas id="sig"></canvas><span class="sig-line">Firme aquí</span></div>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="clr">Borrar</button><button class="btn" id="ok">Guardar firma</button></div>
+    <button class="btn ghost" id="later">Firmar después</button>`, () => {
+    const cv = $('sig'), ctx = cv.getContext('2d');
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const size = () => { const w = cv.clientWidth, hh = cv.clientHeight; cv.width = w * dpr; cv.height = hh * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, hh); ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111'; };
+    size();
+    let drawing = false, last = null, inked = 0;
+    const pt = (e) => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    cv.addEventListener('pointerdown', (e) => { drawing = true; last = pt(e); cv.setPointerCapture(e.pointerId); e.preventDefault(); });
+    cv.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      const p = pt(e); ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+      inked += Math.hypot(p[0] - last[0], p[1] - last[1]); last = p; e.preventDefault();
+    });
+    const stop = () => { drawing = false; };
+    cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
+    $('clr').onclick = () => { inked = 0; size(); };
+    $('later').onclick = () => { closeSheet(); toast('Puedes pedir la firma luego desde la habitación.'); };
+    $('ok').onclick = (e) => act(e.target, async () => {
+      if (inked < 40) throw new Error('Pide al huésped que firme en el recuadro.');
+      const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+      await uploadDoc(r.stay_id, 'firma', new File([blob], 'firma.png', { type: 'image/png' }));
+    }, 'Firma guardada');
+  });
 }
 
 function extraSheet(h) {
@@ -1413,6 +1536,7 @@ async function viewAjustes() {
         <div class="row"><label>ISV incluido (%)<input type="number" id="isv-${h.id}" value="${h.tax_isv}" inputmode="decimal"></label>
           <label>Turismo incluido (%)<input type="number" id="tur-${h.id}" value="${h.tax_tourism}" inputmode="decimal"></label></div>
         <label class="check"><input type="checkbox" id="cln-${h.id}" ${h.cleaning !== 0 ? 'checked' : ''}> Control de limpieza (al salir el huésped la habitación queda "por limpiar" y se avisa a limpieza)</label>
+        <label class="check"><input type="checkbox" id="gd-${h.id}" ${h.guest_docs ? 'checked' : ''}> Pedir cédula y firma del huésped en cada reserva</label>
         <button class="btn ghost" data-savehotel="${h.id}">Guardar ${esc(h.name.replace('Hostal ', ''))}</button></fieldset>`).join('')}
     </section>
     <section class="panel">
@@ -1443,7 +1567,7 @@ async function viewAjustes() {
       const company_rates = parseRates($('crates-' + id).value);
       const companies = $('comp-' + id).value.split(',').map((x) => x.trim()).filter(Boolean);
       try {
-        await api('PATCH', `/api/hotels/${id}`, { checkout_time: $('co-' + id).value, default_rate: +$('rt-' + id).value, rates, company_rates, companies, tax_isv: +$('isv-' + id).value, tax_tourism: +$('tur-' + id).value, cleaning: $('cln-' + id).checked });
+        await api('PATCH', `/api/hotels/${id}`, { checkout_time: $('co-' + id).value, default_rate: +$('rt-' + id).value, rates, company_rates, companies, tax_isv: +$('isv-' + id).value, tax_tourism: +$('tur-' + id).value, cleaning: $('cln-' + id).checked, guest_docs: $('gd-' + id).checked });
         me = null; toast('Hotel actualizado'); render();
       }
       catch (e) { toast(e.message); }
@@ -1536,6 +1660,7 @@ async function historySheet(id) {
       <li><div class="d">${s.checked_out_at ? (s.checkout_mode === 'cancelada' ? 'Cancelada' : 'Salió') : 'Sale'}<small>${s.checkout_mode && s.checkout_mode !== 'cancelada' ? esc({ automatica: 'automática', manual: 'manual', historico: 'reporte en papel' }[s.checkout_mode] || s.checkout_mode) : ''}</small></div><span class="m">${hnDay(s.checked_out_at || s.due_out_at)}, ${hnTime(s.checked_out_at || s.due_out_at)}</span></li>
       <li><div class="d">Duración</div><span class="m">${s.kind === 'hora' ? s.hours + ' h' : s.nights + ' noche' + (s.nights === 1 ? '' : 's')}</span></li>
     </ul>
+    ${d.docs && d.docs.length ? `<h3 style="font-size:17px;margin-top:8px">Soportes (cédula y firma)</h3><div class="docs-view" id="hdocs"></div>` : ''}
     <h3 style="font-size:17px;margin-top:8px">Cobros</h3>
     <ul class="list">${d.sales.map((x) => `<li class="${x.voided_at ? 'void' : ''}"><div class="d">${esc(x.kind === 'abono' ? 'Pago de pendiente' : x.concept)}
       <small>${hnShort(parseD(x.local_date))} · ${esc(x.pay)}${x.usd_amount != null ? ` US$ ${usdFmt(x.usd_amount)}` : ''}${x.nights ? ` · ${x.nights} noche${x.nights === 1 ? '' : 's'}` : ''} · ${esc(x.created_by_name || 'Reporte en papel')}</small>
@@ -1545,7 +1670,10 @@ async function historySheet(id) {
       let det = ''; try { const j = JSON.parse(a.detail || '{}'); det = j.reason || j.motivo || (j.ahora && typeof j.ahora === 'string' ? j.ahora : '') || (j.ahora && j.ahora.salida ? `${j.ahora.entrada} → ${j.ahora.salida}` : ''); } catch { /* */ }
       return `<li><div class="d">${esc(LOG_LABEL[a.action] || a.action)}${det ? `<small>${esc(det)}</small>` : ''}</div><span class="m" style="font-size:14px">${esc(a.user_name || 'Sistema')}<br><small>${hnShort(a.ts)} ${hnTime(a.ts)}</small></span></li>`;
     }).join('')}</ul>` : ''}
-    <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => { $('c').onclick = closeSheet; });
+    <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    if (d.docs && d.docs.length) loadDocImages($('hdocs'), d.docs.map((x) => ({ ...x, label: { cedula_frente: 'Cédula (frente)', cedula_reverso: 'Cédula (reverso)', firma: 'Firma' }[x.kind] })));
+  });
 }
 
 // ---- Buscar clientes conocidos al escribir el nombre (recepción) ----

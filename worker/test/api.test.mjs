@@ -804,6 +804,38 @@ test('comisiones: quien registra la reserva gana su comisión; solo gerencia y c
   await api('POST', '/api/commissions/rules', { token: owner, body: { hotel_id: 'prado', user_id: recId, amount: 0 } });
 });
 
+test('cédula y firma del huésped: se guardan como soporte de la reserva y solo las ve quien debe', async () => {
+  const room = await roomId('prado', '2');
+  await env.DB.prepare("UPDATE rooms SET status = 'libre', current_stay_id = NULL WHERE id = ?").bind(room).run();
+  const a = await api('POST', '/api/hotels/prado/checkin', { token: recep, body: { room_id: room, guest: 'Con cédula', kind: 'noche', nights: 1, rate: 900, pay: 'Efectivo' } });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  const jpg = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])], 'cedula.jpg', { type: 'image/jpeg' });
+  const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])], 'firma.png', { type: 'image/png' });
+  assert.equal((await form(`/api/stays/${a.data.stay_id}/docs`, recep, { kind: 'cedula_frente', file: jpg })).status, 200);
+  assert.equal((await form(`/api/stays/${a.data.stay_id}/docs`, recep, { kind: 'cedula_reverso', file: jpg })).status, 200);
+  assert.equal((await form(`/api/stays/${a.data.stay_id}/docs`, recep, { kind: 'firma', file: png })).status, 200);
+  // Repetir la foto reemplaza la anterior
+  assert.equal((await form(`/api/stays/${a.data.stay_id}/docs`, recep, { kind: 'cedula_frente', file: jpg })).status, 200);
+  assert.equal((await form(`/api/stays/${a.data.stay_id}/docs`, recep, { kind: 'otro', file: jpg })).status, 400);
+  const rm = (await api('GET', '/api/hotels/prado/rooms', { token: recep })).data.find((z) => z.id === room);
+  assert.equal(rm.id_docs, 2); assert.equal(rm.signed, 1);
+  const docs = await api('GET', `/api/stays/${a.data.stay_id}/docs`, { token: recep });
+  assert.equal(docs.data.length, 3);
+  const img = await worker.fetch(new Request(`https://api.test/api/docs/${docs.data[0].id}`, { headers: { origin: ORIGIN, authorization: `Bearer ${recep}` } }), env, ctx);
+  assert.equal(img.status, 200);
+  // Limpieza no ve documentos; gerencia sí en el historial
+  assert.equal((await api('GET', `/api/stays/${a.data.stay_id}/docs`, { token: limpia })).status, 403);
+  const roomsClean = (await api('GET', '/api/hotels/prado/rooms', { token: limpia })).data.find((z) => z.id === room);
+  assert.equal(roomsClean.id_docs, null);
+  const hd = await api('GET', `/api/history/${a.data.stay_id}`, { token: owner });
+  assert.equal(hd.data.docs.length, 3);
+  // Después de la salida (más de 2 días), recepción ya no la ve; contabilidad sí
+  await api('POST', `/api/stays/${a.data.stay_id}/checkout`, { token: recep });
+  await env.DB.prepare('UPDATE stays SET checked_out_at = ? WHERE id = ?').bind(Date.now() - 3 * 86400000, a.data.stay_id).run();
+  assert.equal((await api('GET', `/api/stays/${a.data.stay_id}/docs`, { token: recep })).status, 403);
+  assert.equal((await api('GET', `/api/stays/${a.data.stay_id}/docs`, { token: conta })).status, 200);
+});
+
 test('desactivar un usuario cierra sus sesiones', async () => {
   const u = (await api('GET', '/api/users', { token: owner })).data.find((x) => x.email === 'rec@example.com');
   await api('PATCH', `/api/users/${u.id}`, { token: owner, body: { active: false } });

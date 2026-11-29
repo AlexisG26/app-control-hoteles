@@ -182,7 +182,9 @@ export async function listRooms(env, user, hotelId) {
             (SELECT COALESCE(SUM(x.amount - x.paid_amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.settled_at IS NULL) AS pending_balance,
             (SELECT x.pay FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind IN ('hospedaje','hora') ORDER BY x.id DESC LIMIT 1) AS pay,
             (SELECT COALESCE(SUM(x.amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind <> 'abono') AS stay_total,
-            (SELECT COALESCE(SUM(CASE WHEN x.pay = 'Pendiente' THEN x.paid_amount ELSE x.amount END), 0) FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind <> 'abono') AS paid_total
+            (SELECT COALESCE(SUM(CASE WHEN x.pay = 'Pendiente' THEN x.paid_amount ELSE x.amount END), 0) FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind <> 'abono') AS paid_total,
+            (SELECT COUNT(*) FROM stay_docs d WHERE d.stay_id = s.id AND d.kind LIKE 'cedula%') AS id_docs,
+            (SELECT COUNT(*) FROM stay_docs d WHERE d.stay_id = s.id AND d.kind = 'firma') AS signed
        FROM rooms r LEFT JOIN stays s ON s.id = r.current_stay_id
       WHERE r.hotel_id = ? ORDER BY r.sort, r.number`,
   ).bind(hotelId).all();
@@ -204,7 +206,7 @@ export async function listRooms(env, user, hotelId) {
       r.last_stay = { id: o.id, guest: o.guest, checked_out_at: o.checked_out_at, credit: isCreditCompany(hotel, o.company) && !showCompany, rate: isCreditCompany(hotel, o.company) && !showCompany ? null : o.rate };
     }
     if (r.stay_id && r.kind === 'noche') r.nights_so_far = Math.max(0, Math.min(r.nights, daysBetween(localDate(env, r.check_in_at), localDate(env))));
-    if (!showGuest) { r.guest = r.guest ? 'Ocupada' : null; r.rate = null; r.pay = null; r.pending_balance = 0; r.company = null; r.stay_total = r.paid_total = null; }
+    if (!showGuest) { r.guest = r.guest ? 'Ocupada' : null; r.id_docs = r.signed = null; r.rate = null; r.pay = null; r.pending_balance = 0; r.company = null; r.stay_total = r.paid_total = null; }
     else if (!showCompany && isCreditCompany(hotel, r.company)) { r.rate = null; r.pending_balance = 0; r.credit = true; r.stay_total = r.paid_total = null; }
     return r;
   });

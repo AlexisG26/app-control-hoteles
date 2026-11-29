@@ -12,6 +12,7 @@ import { runScheduled } from './cron.js';
 import { listHistory, historyDetail } from './history.js';
 import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from './guests.js';
 import { commissionReport, setCommissionRule, setCommissionPaid } from './commissions.js';
+import { uploadStayDoc, listStayDocs, getDoc } from './docs.js';
 import { handleMcp } from './mcp.js';
 import { notify } from './notify.js';
 
@@ -185,6 +186,11 @@ on('GET', '/api/commissions', async ({ env, user, url }) => json(await commissio
 on('POST', '/api/commissions/rules', async ({ req, env, user }) => json(await setCommissionRule(env, user, await body(req))));
 on('POST', '/api/commissions/paid', async ({ req, env, user }) => json(await setCommissionPaid(env, user, await body(req))));
 
+// ---------- Cédula y firma del huésped ----------
+on('POST', '/api/stays/:id/docs', async ({ req, env, user, p }) => json(await uploadStayDoc(env, user, p.id, await req.formData())));
+on('GET', '/api/stays/:id/docs', async ({ env, user, p }) => json(await listStayDocs(env, user, p.id)));
+on('GET', '/api/docs/:id', async ({ env, user, p }) => getDoc(env, user, p.id));
+
 // ---------- Usuarios (solo el dueño) ----------
 on('GET', '/api/users', async ({ env, user }) => {
   requireOwner(user);
@@ -280,8 +286,9 @@ on('PATCH', '/api/hotels/:hotel', async ({ req, env, user, p }) => {
   if (Array.isArray(b.companies)) companies = JSON.stringify(b.companies.map((c) => cleanStr(c, 80)).filter(Boolean).slice(0, 50));
   const pct = (v, d) => (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 50 ? Number(v) : d);
   const cleaning = typeof b.cleaning === 'boolean' ? (b.cleaning ? 1 : 0) : h.cleaning;
-  await env.DB.prepare('UPDATE hotels SET checkout_time = ?, default_rate = ?, rates = ?, company_rates = ?, companies = ?, tax_isv = ?, tax_tourism = ?, cleaning = ? WHERE id = ?')
-    .bind(time, rate, rates, companyRates, companies, pct(b.tax_isv, h.tax_isv), pct(b.tax_tourism, h.tax_tourism), cleaning, h.id).run();
+  const guestDocs = typeof b.guest_docs === 'boolean' ? (b.guest_docs ? 1 : 0) : h.guest_docs;
+  await env.DB.prepare('UPDATE hotels SET checkout_time = ?, default_rate = ?, rates = ?, company_rates = ?, companies = ?, tax_isv = ?, tax_tourism = ?, cleaning = ?, guest_docs = ? WHERE id = ?')
+    .bind(time, rate, rates, companyRates, companies, pct(b.tax_isv, h.tax_isv), pct(b.tax_tourism, h.tax_tourism), cleaning, guestDocs, h.id).run();
   if (!cleaning && h.cleaning) {
     await env.DB.prepare("UPDATE rooms SET status = 'libre' WHERE hotel_id = ? AND status IN ('por_limpiar','limpiando')").bind(h.id).run();
     await env.DB.prepare('UPDATE cleanings SET finished_at = ? WHERE hotel_id = ? AND finished_at IS NULL').bind(Date.now(), h.id).run();
