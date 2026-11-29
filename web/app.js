@@ -1328,6 +1328,7 @@ function quoteSheet(h, base) {
   const types = roomTypes(h).length ? roomTypes(h) : Object.keys(info.prices || {});
   const qty = Object.fromEntries(types.map((t) => [t, base ? (base.items.find((i) => i.type === t)?.qty || 0) : 0]));
   const price = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.price ?? info.prices?.[t] ?? '']));
+  const desc = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.desc || LS.get(`ch-qdesc-${h.id}-${t}`, '')]));
   const today = hnDate();
   sheet(`<h3>Nueva cotización</h3>
     <label>Cliente o empresa<input id="q-n" value="${esc(base?.client_name || '')}" autocomplete="off"></label>
@@ -1336,7 +1337,8 @@ function quoteSheet(h, base) {
     <h3 style="font-size:17px">Habitaciones</h3>
     <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
       <label class="qprice">Precio/noche (L)<input type="number" min="0" step="any" inputmode="decimal" data-qp="${esc(t)}" value="${price[t]}"></label></div>
-      <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div></li>`).join('')}</ul>
+      <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div>
+      <label class="qdesc">Descripción (opcional)<textarea rows="2" data-qd="${esc(t)}" maxlength="240" placeholder="Ej. Incluye desayuno, WiFi y aire acondicionado">${esc(desc[t])}</textarea></label></li>`).join('')}</ul>
     <h3 style="font-size:17px">Fechas</h3>
     <div class="seg" role="group" aria-label="Fechas"><button type="button" id="qd-0" aria-pressed="${!base?.check_in}">Precio por noche</button><button type="button" id="qd-1" aria-pressed="${!!base?.check_in}">Con fechas</button></div>
     <div id="qcalw" ${base?.check_in ? '' : 'hidden'}><div id="qcal"></div></div>
@@ -1349,7 +1351,7 @@ function quoteSheet(h, base) {
     $('c').onclick = closeSheet;
     let withDates = !!base?.check_in, st = base?.check_in && base.check_in >= today ? base.check_in : addDays(today, 1), en = base?.check_out && base.check_in >= today ? base.check_out : addDays(today, 2);
     stayCalendar($('qcal'), { start: st, end: en, mode: 'range', maxNights: 365, onChange: (a, b) => { st = a; en = b; calc(); } });
-    const items = () => types.map((t) => ({ type: t, qty: Math.max(0, Math.floor(+$('sheetHost').querySelector(`[data-qq="${t}"]`).value || 0)), price: +$('sheetHost').querySelector(`[data-qp="${t}"]`).value || 0 })).filter((i) => i.qty > 0);
+    const items = () => types.map((t) => ({ type: t, qty: Math.max(0, Math.floor(+$('sheetHost').querySelector(`[data-qq="${t}"]`).value || 0)), price: +$('sheetHost').querySelector(`[data-qp="${t}"]`).value || 0, desc: $('sheetHost').querySelector(`[data-qd="${t}"]`).value.trim() || undefined })).filter((i) => i.qty > 0);
     const calc = () => {
       const its = items(); const per = its.reduce((a, i) => a + i.qty * i.price, 0);
       const n = withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1;
@@ -1371,6 +1373,7 @@ function quoteSheet(h, base) {
       const body = { client_name: $('q-n').value, client_rtn: $('q-rtn').value, contact: $('q-ct').value, phone: $('q-ph').value, email: $('q-em').value, items: its, notes: $('q-no').value, conditions: $('q-cd').value };
       if (withDates) Object.assign(body, { check_in: st, check_out: en });
       const res = await api('POST', `/api/hotels/${h.id}/quotes`, body);
+      its.forEach((i) => LS.set(`ch-qdesc-${h.id}-${i.type}`, i.desc || ''));
       const q = { ...body, id: res.id, number: res.number, total: res.total, valid_until: res.valid_until, created_at: Date.now(), nights: withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1, created_by_name: me.user.name, status: 'enviada' };
       act.next = () => quoteActions(h, q);
       shareQuotePdf(h, q).catch(() => {});
@@ -1444,12 +1447,16 @@ async function quoteCanvas(h, q) {
   y += 8;
   const money2 = (v) => 'L ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   its.forEach((it, i) => {
-    if (i % 2) { g.fillStyle = '#faf8f3'; g.fillRect(x(L), x(y), x(CW), x(11)); }
+    const cap = info.capacity?.[it.type];
+    const sub = [cap ? `${cap} persona${cap === 1 ? '' : 's'}` : '', it.desc || ''].filter(Boolean).join(' · ');
+    const subL = sub ? wrap(sub, 72, 7.4) : [];
+    const rh = Math.max(11, 7.5 + subL.length * 3.3 + 2);
+    if (i % 2) { g.fillStyle = '#faf8f3'; g.fillRect(x(L), x(y), x(CW), x(rh)); }
     const vals = [String(i + 1), '', String(it.qty), String(q.nights || 1), money2(it.price), money2(it.qty * it.price * (q.nights || 1))];
     cols.forEach(([cx, cw, al], k) => { if (k !== 1) text(vals[k], al === 'center' ? cx + cw / 2 : al === 'right' ? cx + cw - 2.5 : cx + 2.5, y + 6.8, { size: 8.8, align: al }); });
     text('Habitación ' + it.type, L + 10.5, y + 5.2, { size: 8.8, w: 700 });
-    const cap = info.capacity?.[it.type]; if (cap) text(`${cap} persona${cap === 1 ? '' : 's'}`, L + 10.5, y + 9, { size: 7.4, color: MUT });
-    y += 11; g.fillStyle = LINE; g.fillRect(x(L), x(y), x(CW), x(0.25));
+    subL.forEach((l, j) => text(l, L + 10.5, y + 9 + j * 3.3, { size: 7.4, color: MUT }));
+    y += rh; g.fillStyle = LINE; g.fillRect(x(L), x(y), x(CW), x(0.25));
   });
   // Condiciones + totales
   y += 6;

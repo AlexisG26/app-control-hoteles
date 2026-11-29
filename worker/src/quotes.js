@@ -34,7 +34,7 @@ export async function createQuote(env, user, hotelId, b) {
     checkIn = b.check_in; checkOut = b.check_out; nights = daysBetween(checkIn, checkOut);
     if (nights > 365) throw bad('Máximo 365 noches.');
   }
-  const items = (Array.isArray(b.items) ? b.items : []).map((it) => ({ type: cleanStr(it.type, 40), qty: Math.floor(+it.qty || 0), price: money(it.price) }))
+  const items = (Array.isArray(b.items) ? b.items : []).map((it) => ({ type: cleanStr(it.type, 40), qty: Math.floor(+it.qty || 0), price: money(it.price), desc: cleanStr(it.desc, 240) || undefined }))
     .filter((it) => it.type && it.qty > 0);
   if (!items.length) throw bad('Agrega al menos una habitación.');
   if (items.some((it) => !(it.price > 0) || it.qty > 50)) throw bad('Revisa la cantidad y el precio de cada habitación.');
