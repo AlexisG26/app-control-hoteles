@@ -857,6 +857,16 @@ test('cotizaciones: numeración consecutiva, total por noches y solo contabilida
   assert.equal((await api('GET', '/api/hotels/prokinto/quotes', { token: owner })).status, 400);
 });
 
+test('cotizaciones: gerencia guarda las cuentas para transferir', async () => {
+  const r = await api('POST', '/api/hotels/prado/quote-accounts', { token: owner, body: { accounts: [{ bank: 'Banco de Prueba', type: 'Ahorro', number: '000-111', holder: 'Titular' }, { bank: '', number: '' }] } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.accounts.length, 1);
+  const info = JSON.parse((await env.DB.prepare("SELECT quote_info FROM hotels WHERE id = 'prado'").first()).quote_info);
+  assert.equal(info.accounts[0].number, '000-111'); assert.ok(info.prices && info.capacity);
+  assert.equal((await api('POST', '/api/hotels/prado/quote-accounts', { token: owner, body: { accounts: [{ bank: 'X' }] } })).status, 400);
+  assert.equal((await api('POST', '/api/hotels/prado/quote-accounts', { token: conta, body: { accounts: [] } })).status, 403);
+});
+
 test('desactivar un usuario cierra sus sesiones', async () => {
   const u = (await api('GET', '/api/users', { token: owner })).data.find((x) => x.email === 'rec@example.com');
   await api('PATCH', `/api/users/${u.id}`, { token: owner, body: { active: false } });

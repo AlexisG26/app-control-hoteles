@@ -1294,7 +1294,8 @@ const Q_STATUS = { enviada: ['t-info', 'Enviada'], aceptada: ['t-ok', 'Aceptada'
 async function viewCotizaciones(h) {
   const list = await api('GET', `/api/hotels/${h.id}/quotes`);
   app.innerHTML = header({ hotel: h, view: 'cotizaciones' }) + `
-    <div class="sec-head"><h1 class="page-title">Cotizaciones</h1></div>
+    <div class="sec-head"><h1 class="page-title">Cotizaciones</h1>${me.user.is_owner ? '<button class="btn ghost small" id="qacc">Cuentas para transferir</button>' : ''}</div>
+    ${me.user.is_owner && !(quoteInfo(h).accounts || []).length ? '<div class="banner info">Agrega la cuenta para transferencias y saldrá en cada PDF. <button class="mini" id="qacc2">Agregar</button></div>' : ''}
     <button class="btn" id="newq">+ Nueva cotización</button>
     <section class="panel">${list.length ? `<ul class="list">${list.map((q) => {
       const st = q.expired ? ['t-warn', 'Vencida'] : Q_STATUS[q.status];
@@ -1305,8 +1306,39 @@ async function viewCotizaciones(h) {
         <span class="m">${fmt(q.total)}</span></li>`;
     }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>`;
   $('newq').onclick = () => quoteSheet(h);
+  if ($('qacc')) $('qacc').onclick = () => accountsSheet(h);
+  if ($('qacc2')) $('qacc2').onclick = () => accountsSheet(h);
   app.querySelectorAll('[data-q]').forEach((li) => { li.onclick = () => quoteActions(h, list.find((q) => q.id === +li.dataset.q)); });
 }
+function accountsSheet(h) {
+  const info = quoteInfo(h);
+  const acc = [...(info.accounts || [])];
+  if (!acc.length) acc.push({});
+  const row = (a, i) => `<div class="panel acc" data-acc="${i}">
+    <div class="row"><label>Banco<input data-f="bank" value="${esc(a.bank || '')}" placeholder="Ej. BAC Credomatic" autocomplete="off"></label>
+    <label>Tipo de cuenta<select data-f="type">${['Ahorro', 'Cheques', 'Monetaria'].map((t) => `<option ${a.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+    <label>Número de cuenta<input data-f="number" value="${esc(a.number || '')}" inputmode="numeric" autocomplete="off"></label>
+    <label>A nombre de<input data-f="holder" value="${esc(a.holder || '')}" placeholder="Titular de la cuenta" autocomplete="off"></label>
+    <button type="button" class="mini" data-del="${i}">Quitar esta cuenta</button></div>`;
+  const draw = () => sheet(`<h3>Cuentas para transferir</h3>
+    <p class="hint">Salen en el recuadro "Formas de pago" de cada cotización en PDF. Solo gerencia las cambia.</p>
+    <div id="accs" class="stack">${acc.map(row).join('')}</div>
+    ${acc.length < 4 ? '<button class="btn ghost" id="add">+ Agregar otra cuenta</button>' : ''}
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar</button></div>`, () => {
+    const read = () => [...$('sheetHost').querySelectorAll('[data-acc]')].map((el) => Object.fromEntries([...el.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value.trim()])));
+    $('c').onclick = closeSheet;
+    if ($('add')) $('add').onclick = () => { const cur = read(); acc.length = 0; acc.push(...cur, {}); draw(); };
+    $('sheetHost').querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => { const cur = read(); cur.splice(+b.dataset.del, 1); acc.length = 0; acc.push(...cur); if (!acc.length) acc.push({}); draw(); }; });
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const list = read().filter((a) => a.bank || a.number);
+      const res = await api('POST', `/api/hotels/${h.id}/quote-accounts`, { accounts: list });
+      h.quote_info = JSON.stringify({ ...quoteInfo(h), accounts: res.accounts });
+    }, 'Cuentas guardadas');
+  });
+  draw();
+}
+
 function quoteActions(h, q) {
   sheet(`<h3>${esc(q.number)}</h3><p><b>${esc(q.client_name)}</b>${q.client_rtn ? ` · RTN ${esc(q.client_rtn)}` : ''}</p>
     <p class="hint">Total ${fmt(q.total)} · válida hasta ${hnShort(parseD(q.valid_until))}${q.created_by_name ? ' · hizo ' + esc(q.created_by_name) : ''}</p>
@@ -1467,7 +1499,8 @@ async function quoteCanvas(h, q) {
   text('CONDICIONES', L + 3.5, y + 4.6, { size: 7.8, w: 700 });
   condL.forEach((l, i) => text(l, L + 3.5, y + 11 + i * 3.6, { size: 7.8 }));
   const py = y + condH + 4;
-  const payL = wrap(info.payment || '', leftW - 7, 7.8);
+  const accTxt = (info.accounts || []).map((a) => `Transferencia: ${a.bank}${a.type ? ' · Cuenta de ' + a.type.toLowerCase() : ''} N.º ${a.number}${a.holder ? ' · A nombre de ' + a.holder : ''}`).join('\n');
+  const payL = wrap([info.payment || '', accTxt].filter(Boolean).join('\n'), leftW - 7, 7.8);
   const payH = 10 + payL.length * 3.6;
   rrect(L, py, leftW, payH, 2.5, '#fff', LINE);
   g.save(); g.beginPath(); g.roundRect(x(L), x(py), x(leftW), x(payH), x(2.5)); g.clip(); g.fillStyle = SOFT; g.fillRect(x(L), x(py), x(leftW), x(6.5)); g.restore();

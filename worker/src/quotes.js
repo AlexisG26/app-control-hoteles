@@ -1,6 +1,6 @@
 // Cotizaciones (contabilidad y gerencia). El PDF se arma en el teléfono con estos datos.
 import { bad, notFound, cleanStr, money, localDate, addDays, isDate, daysBetween } from './util.js';
-import { requireRole } from './auth.js';
+import { requireRole, requireOwner } from './auth.js';
 import { audit } from './ops.js';
 
 const STATUSES = ['enviada', 'aceptada', 'rechazada'];
@@ -71,4 +71,18 @@ export async function setQuoteStatus(env, user, id, b) {
   await env.DB.prepare('UPDATE quotes SET status = ? WHERE id = ?').bind(b.status, q.id).run();
   await audit(env, user, 'cotizacion_estado', 'quote', q.id, { number: q.number, status: b.status });
   return { ok: true };
+}
+
+/** Gerencia: cuentas bancarias para transferencias que salen en el PDF de la cotización. */
+export async function setQuoteAccounts(env, user, hotelId, b) {
+  requireOwner(user);
+  const h = await hotelWithQuotes(env, hotelId);
+  const accounts = (Array.isArray(b.accounts) ? b.accounts : []).slice(0, 4).map((a) => ({
+    bank: cleanStr(a.bank, 60), type: cleanStr(a.type, 40), number: cleanStr(a.number, 40), holder: cleanStr(a.holder, 80),
+  })).filter((a) => a.bank || a.number);
+  if (accounts.some((a) => !a.bank || !a.number)) throw bad('Cada cuenta necesita el banco y el número de cuenta.');
+  const info = { ...h.info, accounts };
+  await env.DB.prepare('UPDATE hotels SET quote_info = ? WHERE id = ?').bind(JSON.stringify(info), h.id).run();
+  await audit(env, user, 'cotizacion_cuentas', 'hotel', h.id, { cuentas: accounts.length });
+  return { ok: true, accounts };
 }
