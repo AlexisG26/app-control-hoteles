@@ -86,6 +86,7 @@ function hotelTabs(h) {
   if (h.roles.includes('limpieza') && h.cleaning !== 0) t.push(['limpieza', 'Limpieza', 'broom']);
   if (h.roles.some((r) => ['recepcion', 'limpieza', 'mantenimiento'].includes(r))) t.push(['problemas', 'Problemas', 'wrench']);
   if (h.roles.includes('contabilidad')) t.push(['contabilidad', 'Contabilidad', 'cash']);
+  if (h.roles.includes('contabilidad') && h.quote_info) t.push(['cotizaciones', 'Cotizaciones', 'doc']);
   if (me?.user?.is_owner) t.push(['historial', 'Historial', 'history']);
   return t;
 }
@@ -114,7 +115,7 @@ async function render() {
       const view = r.parts[2] || hotelTabs(h)[0]?.[0];
       // Gerencia: el historial de un hotel abre el historial ya filtrado por ese hotel
       if (view === 'historial' && me.user.is_owner) { LS.set('ch-hist', { ...LS.get('ch-hist', { period: '30', status: '', q: '' }), hotel: h.id }); return go('#/historial'); }
-      const fn = { recepcion: viewRecepcion, limpieza: viewLimpieza, problemas: viewProblemas, contabilidad: viewContabilidad }[view];
+      const fn = { recepcion: viewRecepcion, limpieza: viewLimpieza, problemas: viewProblemas, contabilidad: viewContabilidad, cotizaciones: viewCotizaciones }[view];
       if (!fn || !hotelTabs(h).some((t) => t[0] === view)) return go(homeRoute());
       return await fn(h);
     }
@@ -145,6 +146,7 @@ const ICON = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
   broom: '<path d="M14 4l-4 8M7 13h8l1 7H6z"/><path d="M9 20v-3M12 20v-3"/>',
   wrench: '<path d="M14.5 5.5a4 4 0 0 0 4.9 5L12 18a2.1 2.1 0 0 1-3-3l7.5-7.4a4 4 0 0 0-2-2.1z"/>',
+  doc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
   cash: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v.01M18 15v.01"/>',
   grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   chart: '<path d="M4 20h16M7 16v-4M12 16V8M17 16v-7"/>',
@@ -1284,6 +1286,233 @@ async function shrink(file, max = 1600) {
     const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.82));
     return blob ? new File([blob], 'foto.jpg', { type: 'image/jpeg' }) : file;
   } catch { return file; }
+}
+
+// ================= COTIZACIONES (contabilidad y gerencia) =================
+const quoteInfo = (h) => { try { return JSON.parse(h.quote_info || '{}'); } catch { return {}; } };
+const Q_STATUS = { enviada: ['t-info', 'Enviada'], aceptada: ['t-ok', 'Aceptada'], rechazada: ['t-bad', 'Rechazada'] };
+async function viewCotizaciones(h) {
+  const list = await api('GET', `/api/hotels/${h.id}/quotes`);
+  app.innerHTML = header({ hotel: h, view: 'cotizaciones' }) + `
+    <div class="sec-head"><h1 class="page-title">Cotizaciones</h1></div>
+    <button class="btn" id="newq">+ Nueva cotización</button>
+    <section class="panel">${list.length ? `<ul class="list">${list.map((q) => {
+      const st = q.expired ? ['t-warn', 'Vencida'] : Q_STATUS[q.status];
+      const rooms = q.items.reduce((a, it) => a + it.qty, 0);
+      return `<li class="tap" data-q="${q.id}"><div class="d"><b>${esc(q.number)}</b> <span class="tag ${st[0]}">${st[1]}</span>
+        <small>${esc(q.client_name)}</small>
+        <small>${hnShort(q.created_at)} · ${rooms} hab. · ${q.check_in ? `${hnShort(parseD(q.check_in))} → ${hnShort(parseD(q.check_out))} · ${q.nights} noche${q.nights === 1 ? '' : 's'}` : 'precio por noche'}</small></div>
+        <span class="m">${fmt(q.total)}</span></li>`;
+    }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>`;
+  $('newq').onclick = () => quoteSheet(h);
+  app.querySelectorAll('[data-q]').forEach((li) => { li.onclick = () => quoteActions(h, list.find((q) => q.id === +li.dataset.q)); });
+}
+function quoteActions(h, q) {
+  sheet(`<h3>${esc(q.number)}</h3><p><b>${esc(q.client_name)}</b>${q.client_rtn ? ` · RTN ${esc(q.client_rtn)}` : ''}</p>
+    <p class="hint">Total ${fmt(q.total)} · válida hasta ${hnShort(parseD(q.valid_until))}${q.created_by_name ? ' · hizo ' + esc(q.created_by_name) : ''}</p>
+    <button class="btn" id="pdf">${icon('doc')} Descargar o compartir PDF</button>
+    <div class="seg" role="group" aria-label="Estado">${Object.entries(Q_STATUS).map(([k, [, l]]) => `<button type="button" data-qs="${k}" aria-pressed="${q.status === k}">${l}</button>`).join('')}</div>
+    <button class="btn ghost" id="dup">Hacer otra parecida</button>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('pdf').onclick = async (e) => { e.target.disabled = true; try { await shareQuotePdf(h, q); } catch (er) { $('err').textContent = er.message; } e.target.disabled = false; };
+    $('dup').onclick = () => quoteSheet(h, q);
+    $('sheetHost').querySelectorAll('[data-qs]').forEach((b) => {
+      b.onclick = (e) => act(e.target, () => api('POST', `/api/quotes/${q.id}/status`, { status: b.dataset.qs }), 'Estado actualizado');
+    });
+  });
+}
+function quoteSheet(h, base) {
+  const info = quoteInfo(h);
+  const types = roomTypes(h).length ? roomTypes(h) : Object.keys(info.prices || {});
+  const qty = Object.fromEntries(types.map((t) => [t, base ? (base.items.find((i) => i.type === t)?.qty || 0) : 0]));
+  const price = Object.fromEntries(types.map((t) => [t, base?.items.find((i) => i.type === t)?.price ?? info.prices?.[t] ?? '']));
+  const today = hnDate();
+  sheet(`<h3>Nueva cotización</h3>
+    <label>Cliente o empresa<input id="q-n" value="${esc(base?.client_name || '')}" autocomplete="off"></label>
+    <div class="row"><label>RTN<input id="q-rtn" value="${esc(base?.client_rtn || '')}" inputmode="numeric" autocomplete="off"></label><label>Contacto<input id="q-ct" value="${esc(base?.contact || '')}" autocomplete="off"></label></div>
+    <div class="row"><label>Teléfono<input id="q-ph" type="tel" inputmode="tel" value="${esc(base?.phone || '')}"></label><label>Correo<input id="q-em" type="email" inputmode="email" value="${esc(base?.email || '')}" autocomplete="off"></label></div>
+    <h3 style="font-size:17px">Habitaciones</h3>
+    <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
+      <label class="qprice">Precio/noche (L)<input type="number" min="0" step="any" inputmode="decimal" data-qp="${esc(t)}" value="${price[t]}"></label></div>
+      <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div></li>`).join('')}</ul>
+    <h3 style="font-size:17px">Fechas</h3>
+    <div class="seg" role="group" aria-label="Fechas"><button type="button" id="qd-0" aria-pressed="${!base?.check_in}">Precio por noche</button><button type="button" id="qd-1" aria-pressed="${!!base?.check_in}">Con fechas</button></div>
+    <div id="qcalw" ${base?.check_in ? '' : 'hidden'}><div id="qcal"></div></div>
+    <div class="calc" id="qcalc"></div>
+    <details><summary>Notas y condiciones</summary>
+      <label>Nota para el cliente (opcional)<input id="q-no" value="${esc(base?.notes || '')}" placeholder="Ej. Visita de personal técnico"></label>
+      <label>Condiciones<textarea id="q-cd" rows="6">${esc(base?.conditions || info.conditions || '')}</textarea></label></details>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Crear y generar PDF</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    let withDates = !!base?.check_in, st = base?.check_in && base.check_in >= today ? base.check_in : addDays(today, 1), en = base?.check_out && base.check_in >= today ? base.check_out : addDays(today, 2);
+    stayCalendar($('qcal'), { start: st, end: en, mode: 'range', maxNights: 365, onChange: (a, b) => { st = a; en = b; calc(); } });
+    const items = () => types.map((t) => ({ type: t, qty: Math.max(0, Math.floor(+$('sheetHost').querySelector(`[data-qq="${t}"]`).value || 0)), price: +$('sheetHost').querySelector(`[data-qp="${t}"]`).value || 0 })).filter((i) => i.qty > 0);
+    const calc = () => {
+      const its = items(); const per = its.reduce((a, i) => a + i.qty * i.price, 0);
+      const n = withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1;
+      const rooms = its.reduce((a, i) => a + i.qty, 0), ppl = its.reduce((a, i) => a + i.qty * (info.capacity?.[i.type] || 0), 0);
+      $('qcalc').innerHTML = its.length ? `${rooms} habitación${rooms === 1 ? '' : 'es'}${ppl ? ` · hasta ${ppl} personas` : ''} · ${fmt(per)} por noche${withDates ? ` · ${n} noche${n === 1 ? '' : 's'} · <b>Total ${fmt(per * n)}</b>` : ''}` : 'Agrega habitaciones con + .';
+    };
+    const setD = (v) => { withDates = v; $('qd-0').setAttribute('aria-pressed', String(!v)); $('qd-1').setAttribute('aria-pressed', String(v)); $('qcalw').hidden = !v; calc(); };
+    $('qd-0').onclick = () => setD(false); $('qd-1').onclick = () => setD(true);
+    $('sheetHost').querySelectorAll('[data-qm],[data-qa]').forEach((b) => {
+      b.onclick = () => { const t = b.dataset.qm || b.dataset.qa; const i = $('sheetHost').querySelector(`[data-qq="${t}"]`); i.value = Math.max(0, Math.min(50, (+i.value || 0) + (b.dataset.qa ? 1 : -1))); calc(); };
+    });
+    $('sheetHost').querySelectorAll('[data-qq],[data-qp]').forEach((i) => { i.oninput = calc; });
+    calc();
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const its = items();
+      if (!$('q-n').value.trim()) throw new Error('Escribe el cliente o la empresa.');
+      if (!its.length) throw new Error('Agrega al menos una habitación.');
+      if (its.some((i) => !(i.price > 0))) throw new Error('Escribe el precio por noche de cada tipo de habitación.');
+      const body = { client_name: $('q-n').value, client_rtn: $('q-rtn').value, contact: $('q-ct').value, phone: $('q-ph').value, email: $('q-em').value, items: its, notes: $('q-no').value, conditions: $('q-cd').value };
+      if (withDates) Object.assign(body, { check_in: st, check_out: en });
+      const res = await api('POST', `/api/hotels/${h.id}/quotes`, body);
+      const q = { ...body, id: res.id, number: res.number, total: res.total, valid_until: res.valid_until, created_at: Date.now(), nights: withDates ? Math.round((parseD(en) - parseD(st)) / 86400000) : 1, created_by_name: me.user.name, status: 'enviada' };
+      act.next = () => quoteActions(h, q);
+      shareQuotePdf(h, q).catch(() => {});
+    }, 'Cotización creada');
+  });
+}
+
+// ---- PDF de la cotización: se dibuja en alta resolución y se empaqueta como PDF (sin librerías) ----
+const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const longDate = (iso, withDay) => { const d = parseD(iso); return `${withDay ? DIAS[d.getUTCDay()] + ' ' : ''}${d.getUTCDate()} de ${MES[d.getUTCMonth()]} de ${d.getUTCFullYear()}`; };
+function numeroEnLetras(n) {
+  const U = ['', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinte', 'veintiuno', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
+  const D = ['', '', '', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+  const C = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+  const tri = (x) => { if (x === 100) return 'cien'; const c = Math.floor(x / 100), r = x % 100; let s = C[c]; if (r) s += (s ? ' ' : '') + (r < 30 ? U[r] : D[Math.floor(r / 10)] + (r % 10 ? ' y ' + U[r % 10] : '')); return s; };
+  const ent = Math.floor(n), cents = Math.round((n - ent) * 100);
+  if (ent === 0) return 'cero';
+  const mill = Math.floor(ent / 1e6), miles = Math.floor((ent % 1e6) / 1000), rest = ent % 1000;
+  let s = '';
+  if (mill) s += mill === 1 ? 'un millón' : tri(mill).replace(/uno$/, 'un') + ' millones';
+  if (miles) s += (s ? ' ' : '') + (miles === 1 ? 'mil' : tri(miles).replace(/uno$/, 'un') + ' mil');
+  if (rest) s += (s ? ' ' : '') + tri(rest);
+  return s + (cents ? ` con ${String(cents).padStart(2, '0')}/100` : '');
+}
+const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 130" width="600" height="260"><rect width="300" height="130" rx="4" fill="#1c1a18"/><rect x="7" y="7" width="286" height="116" rx="2" fill="none" stroke="#e9e4d6" stroke-width="1.6"/><g fill="none" stroke="#e9e4d6" stroke-width="1.6" stroke-linecap="round"><circle cx="150" cy="27" r="4.2"/><path d="M145.5 27 C 138 18, 126 19, 122 26 C 119 31, 112 31, 109 27 C 104 21, 92 22, 86 29"/><path d="M154.5 27 C 162 18, 174 19, 178 26 C 181 31, 188 31, 191 27 C 196 21, 208 22, 214 29"/><path d="M122 26 C 125 22, 131 23, 130 27"/><path d="M178 26 C 175 22, 169 23, 170 27"/></g><circle cx="82" cy="30" r="1.8" fill="#e9e4d6"/><circle cx="218" cy="30" r="1.8" fill="#e9e4d6"/><line x1="50" y1="38" x2="250" y2="38" stroke="#e9e4d6" stroke-width="1.6"/><text x="150" y="76" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="38" font-weight="700" letter-spacing="5" fill="#e9e4d6">HOSTAL</text><line x1="50" y1="86" x2="250" y2="86" stroke="#e9e4d6" stroke-width="1.6"/><text x="150" y="106" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="13.5" letter-spacing="9" fill="#e9e4d6">PRADO ALTO</text></svg>`;
+const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+if (!CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) { this.moveTo(x + r, y); this.arcTo(x + w, y, x + w, y + h, r); this.arcTo(x + w, y + h, x, y + h, r); this.arcTo(x, y + h, x, y, r); this.arcTo(x, y, x + w, y, r); this.closePath(); };
+}
+async function quoteCanvas(h, q) {
+  const info = quoteInfo(h);
+  const DPI = 200, MM = DPI / 25.4, W = Math.round(8.5 * DPI), H = Math.round(11 * DPI);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const F = 'Helvetica, Arial, sans-serif', INK = '#1c1a18', MUT = '#6b655b', LINE = '#d9d3c4', SOFT = '#efebe1';
+  const x = (mm) => mm * MM, pt = (p) => p * DPI / 72;
+  const font = (size, w = 400) => { g.font = `${w} ${pt(size)}px ${F}`; };
+  const text = (t, xm, ym, { size = 10, w = 400, color = INK, align = 'left', max } = {}) => { font(size, w); g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(String(t ?? ''), x(xm), x(ym), max ? x(max) : undefined); };
+  const rrect = (xm, ym, wm, hm, r, fill, stroke) => { g.beginPath(); g.roundRect(x(xm), x(ym), x(wm), x(hm), x(r)); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = x(0.3); g.stroke(); } };
+  const wrap = (t, maxmm, size, w = 400) => { font(size, w); const out = []; for (const para of String(t || '').split('\n')) { let line = ''; for (const word of para.split(' ')) { const tryL = line ? line + ' ' + word : word; if (g.measureText(tryL).width > x(maxmm) && line) { out.push(line); line = word; } else line = tryL; } out.push(line); } return out; };
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const L = 14, R = 215.9 - 14, CW = R - L;
+  // Encabezado
+  try { g.drawImage(await loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO_SVG)), x(L), x(13), x(44), x(19)); } catch { /* sin logo */ }
+  text(h.name.toUpperCase(), L + 48, 17.5, { size: 13.5, w: 700 });
+  [info.owner, info.address, info.city, [info.phone && 'Cel. ' + info.phone, info.email].filter(Boolean).join(' · ')].filter(Boolean).forEach((l, i) => text(l, L + 48, 22 + i * 3.7, { size: 7.8, color: MUT }));
+  if (info.rtn) text('R.T.N. ' + info.rtn, L + 48, 22 + 4 * 3.7, { size: 7.8, w: 700 });
+  rrect(R - 46, 12, 46, 8.5, 1.5, INK); text('COTIZACIÓN', R - 23, 17.9, { size: 11.5, w: 700, color: '#fff', align: 'center' });
+  [['N.º', q.number], ['Fecha', longDate(hnDate(q.created_at || Date.now()))], ['Válida hasta', longDate(q.valid_until)], ['Preparada por', q.created_by_name || me.user.name]]
+    .forEach(([k, v], i) => { text(k, R - 46, 25.5 + i * 4, { size: 7.8, color: MUT }); text(v, R, 25.5 + i * 4, { size: 7.8, w: k === 'N.º' ? 700 : 400, align: 'right' }); });
+  g.fillStyle = INK; g.fillRect(x(L), x(42), x(CW), x(0.9));
+  // Recuadros: cliente y estadía
+  const box = (bx, title, rows) => {
+    rrect(bx, 47, CW / 2 - 2.5, 34, 2.5, '#fff', LINE);
+    g.save(); g.beginPath(); g.roundRect(x(bx), x(47), x(CW / 2 - 2.5), x(34), x(2.5)); g.clip(); g.fillStyle = SOFT; g.fillRect(x(bx), x(47), x(CW / 2 - 2.5), x(6.5)); g.restore();
+    text(title, bx + 3.5, 51.6, { size: 7.8, w: 700 });
+    rows.forEach(([k, v], i) => { text(k, bx + 3.5, 58.5 + i * 4.6, { size: 8.4, color: MUT }); text(v || '—', bx + 27, 58.5 + i * 4.6, { size: 8.4, w: 700, max: CW / 2 - 33 }); });
+  };
+  const its = q.items || [];
+  const rooms = its.reduce((a, i) => a + i.qty, 0), ppl = its.reduce((a, i) => a + i.qty * (info.capacity?.[i.type] || 0), 0);
+  box(L, 'CLIENTE', [['Empresa', q.client_name], ['RTN', q.client_rtn], ['Contacto', q.contact], ['Teléfono', q.phone], ['Correo', q.email]]);
+  box(L + CW / 2 + 2.5, 'ESTADÍA', q.check_in
+    ? [['Entrada', longDate(q.check_in, true) + ', 2:00 p. m.'], ['Salida', longDate(q.check_out, true) + ', 11:00 a. m.'], ['Noches', String(q.nights)], ['Habitaciones', `${rooms}${ppl ? ` (hasta ${ppl} personas)` : ''}`], ['Motivo', q.notes]]
+    : [['Entrada', 'Por definir'], ['Salida', 'Por definir'], ['Noches', 'Precio por noche'], ['Habitaciones', `${rooms}${ppl ? ` (hasta ${ppl} personas)` : ''}`], ['Motivo', q.notes]]);
+  // Tabla
+  let y = 87;
+  const cols = [[L, 8, 'center', '#'], [L + 8, 76, 'left', 'Descripción'], [L + 84, 18, 'center', 'Hab.'], [L + 102, 18, 'center', 'Noches'], [L + 120, 29, 'right', 'Precio/noche'], [L + 149, CW - 149, 'right', 'Subtotal']];
+  rrect(L, y, CW, 8, 1.5, INK);
+  cols.forEach(([cx, cw, al, t]) => text(t, al === 'center' ? cx + cw / 2 : al === 'right' ? cx + cw - 2.5 : cx + 2.5, y + 5.4, { size: 8.2, w: 700, color: '#fff', align: al }));
+  y += 8;
+  const money2 = (v) => 'L ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  its.forEach((it, i) => {
+    if (i % 2) { g.fillStyle = '#faf8f3'; g.fillRect(x(L), x(y), x(CW), x(11)); }
+    const vals = [String(i + 1), '', String(it.qty), String(q.nights || 1), money2(it.price), money2(it.qty * it.price * (q.nights || 1))];
+    cols.forEach(([cx, cw, al], k) => { if (k !== 1) text(vals[k], al === 'center' ? cx + cw / 2 : al === 'right' ? cx + cw - 2.5 : cx + 2.5, y + 6.8, { size: 8.8, align: al }); });
+    text('Habitación ' + it.type, L + 10.5, y + 5.2, { size: 8.8, w: 700 });
+    const cap = info.capacity?.[it.type]; if (cap) text(`${cap} persona${cap === 1 ? '' : 's'}`, L + 10.5, y + 9, { size: 7.4, color: MUT });
+    y += 11; g.fillStyle = LINE; g.fillRect(x(L), x(y), x(CW), x(0.25));
+  });
+  // Condiciones + totales
+  y += 6;
+  const leftW = CW - 72;
+  const condL = wrap((q.conditions || info.conditions || '').split('\n').map((l) => '• ' + l).join('\n'), leftW - 7, 7.8);
+  const condH = 10 + condL.length * 3.6;
+  rrect(L, y, leftW, condH, 2.5, '#fff', LINE);
+  g.save(); g.beginPath(); g.roundRect(x(L), x(y), x(leftW), x(condH), x(2.5)); g.clip(); g.fillStyle = SOFT; g.fillRect(x(L), x(y), x(leftW), x(6.5)); g.restore();
+  text('CONDICIONES', L + 3.5, y + 4.6, { size: 7.8, w: 700 });
+  condL.forEach((l, i) => text(l, L + 3.5, y + 11 + i * 3.6, { size: 7.8 }));
+  const py = y + condH + 4;
+  const payL = wrap(info.payment || '', leftW - 7, 7.8);
+  const payH = 10 + payL.length * 3.6;
+  rrect(L, py, leftW, payH, 2.5, '#fff', LINE);
+  g.save(); g.beginPath(); g.roundRect(x(L), x(py), x(leftW), x(payH), x(2.5)); g.clip(); g.fillStyle = SOFT; g.fillRect(x(L), x(py), x(leftW), x(6.5)); g.restore();
+  text('FORMAS DE PAGO', L + 3.5, py + 4.6, { size: 7.8, w: 700 });
+  payL.forEach((l, i) => text(l, L + 3.5, py + 11 + i * 3.6, { size: 7.8 }));
+  const tx = L + leftW + 4, tw = R - tx, total = Number(q.total);
+  const isv = (h.tax_isv ?? 15) / 100, tur = (h.tax_tourism ?? 4) / 100, base = total / (1 + isv + tur);
+  rrect(tx, y, tw, 32, 2.5, '#fff', LINE);
+  [['Subtotal sin impuestos', money2(base), 8.6, INK, 700], [`ISV ${Math.round(isv * 100)}%`, money2(base * isv), 7.8, MUT, 400], [`Impuesto de turismo ${Math.round(tur * 100)}%`, money2(base * tur), 7.8, MUT, 400]]
+    .forEach(([k, v, sz, col, wt], i) => { text(k, tx + 3.5, y + 6.5 + i * 5.2, { size: sz, color: col }); text(v, R - 3.5, y + 6.5 + i * 5.2, { size: sz, color: col, w: wt, align: 'right' }); });
+  g.save(); g.beginPath(); g.roundRect(x(tx), x(y), x(tw), x(32), x(2.5)); g.clip(); g.fillStyle = INK; g.fillRect(x(tx), x(y + 21), x(tw), x(11)); g.restore();
+  text(q.check_in ? 'TOTAL' : 'TOTAL POR NOCHE', tx + 3.5, y + 28.2, { size: 10, w: 700, color: '#fff' });
+  text(money2(total), R - 3.5, y + 28.2, { size: 12, w: 700, color: '#fff', align: 'right' });
+  const words = wrap(`Son: ${numeroEnLetras(total)} lempiras${Number.isInteger(total) ? ' exactos' : ''}${q.check_in ? '' : ' por noche'}.`, tw, 7.6);
+  words.forEach((l, i) => text(l, tx, y + 37 + i * 3.5, { size: 7.6, color: MUT }));
+  // Firmas y pie
+  const sy = Math.max(py + payH, y + 37 + words.length * 3.5) + 24;
+  [[L + 8, 'Hostal Prado Alto', 'Firma y sello'], [L + CW / 2 + 8, 'Aceptado por el cliente', 'Nombre, firma y fecha']].forEach(([sx, a, b]) => {
+    g.fillStyle = '#8a8378'; g.fillRect(x(sx), x(sy), x(CW / 2 - 16), x(0.3));
+    text(a, sx + (CW / 2 - 16) / 2, sy + 4.5, { size: 7.8, color: MUT, align: 'center' }); text(b, sx + (CW / 2 - 16) / 2, sy + 8.2, { size: 7.8, color: MUT, align: 'center' });
+  });
+  text(`${h.name} · ${info.address ? info.address.split(',')[0] + ', ' : ''}${(info.city || '').split(',')[0]}${info.phone ? ' · Cel. ' + info.phone : ''} · Gracias por su preferencia`, 215.9 / 2, 279.4 - 10, { size: 7.2, color: MUT, align: 'center' });
+  return c;
+}
+// Arma un PDF de una página con la imagen JPEG (formato PDF estándar, sin librerías).
+async function canvasToPdf(canvas) {
+  const jpg = new Uint8Array(await (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+  const enc = new TextEncoder();
+  const parts = []; const offs = []; let len = 0;
+  const push = (b) => { const u = typeof b === 'string' ? enc.encode(b) : b; parts.push(u); len += u.length; };
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'.replace(/[^\x00-\x7F]/g, ''));
+  const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); for (const b of [].concat(body)) push(b); push('\nendobj\n'); };
+  const content = 'q 612 0 0 792 0 0 cm /Im1 Do Q';
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  obj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>');
+  obj(4, [`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream']);
+  obj(5, [`<< /Length ${content.length} >>\nstream\n`, content, '\nendstream']);
+  const xref = len;
+  push(`xref\n0 6\n0000000000 65535 f \n${offs.slice(1).map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+async function shareQuotePdf(h, q) {
+  const blob = await canvasToPdf(await quoteCanvas(h, q));
+  const name = `Cotizacion-${q.number}-${String(q.client_name).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}.pdf`;
+  const file = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: `Cotización ${q.number}` }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 // ================= LIMPIEZA =================

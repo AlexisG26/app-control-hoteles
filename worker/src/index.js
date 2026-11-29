@@ -13,6 +13,7 @@ import { listHistory, historyDetail } from './history.js';
 import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from './guests.js';
 import { commissionReport, setCommissionRule, setCommissionPaid } from './commissions.js';
 import { uploadStayDoc, listStayDocs, getDoc } from './docs.js';
+import { listQuotes, createQuote, setQuoteStatus } from './quotes.js';
 import { handleMcp } from './mcp.js';
 import { notify } from './notify.js';
 
@@ -190,6 +191,11 @@ on('POST', '/api/commissions/paid', async ({ req, env, user }) => json(await set
 on('POST', '/api/stays/:id/docs', async ({ req, env, user, p }) => json(await uploadStayDoc(env, user, p.id, await req.formData())));
 on('GET', '/api/stays/:id/docs', async ({ env, user, p }) => json(await listStayDocs(env, user, p.id)));
 on('GET', '/api/docs/:id', async ({ env, user, p }) => getDoc(env, user, p.id));
+
+// ---------- Cotizaciones (contabilidad y gerencia) ----------
+on('GET', '/api/hotels/:hotel/quotes', async ({ env, user, p }) => json(await listQuotes(env, user, p.hotel)));
+on('POST', '/api/hotels/:hotel/quotes', async ({ req, env, user, p }) => json(await createQuote(env, user, p.hotel, await body(req))));
+on('POST', '/api/quotes/:id/status', async ({ req, env, user, p }) => json(await setQuoteStatus(env, user, p.id, await body(req))));
 
 // ---------- Usuarios (solo el dueño) ----------
 on('GET', '/api/users', async ({ env, user }) => {

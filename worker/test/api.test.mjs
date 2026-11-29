@@ -836,6 +836,26 @@ test('cédula y firma del huésped: se guardan como soporte de la reserva y solo
   assert.equal((await api('GET', `/api/stays/${a.data.stay_id}/docs`, { token: conta })).status, 200);
 });
 
+test('cotizaciones: numeración consecutiva, total por noches y solo contabilidad/gerencia', async () => {
+  const body = { client_name: 'Empresa de Prueba', client_rtn: '0801-1999-000000', items: [{ type: 'Triple', qty: 3, price: 1850 }, { type: 'Doble', qty: 2, price: 1550 }, { type: 'Sencilla', qty: 1, price: 1250 }] };
+  const a = await api('POST', '/api/hotels/prado/quotes', { token: owner, body });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  assert.match(a.data.number, /^PA-\d{4}-\d{4}$/);
+  assert.equal(a.data.total, 9900);
+  const b = await api('POST', '/api/hotels/prado/quotes', { token: conta, body: { ...body, check_in: '2026-12-07', check_out: '2026-12-10' } });
+  assert.equal(b.status, 200, JSON.stringify(b.data));
+  assert.equal(b.data.total, 29700);
+  assert.equal(Number(b.data.number.slice(-4)), Number(a.data.number.slice(-4)) + 1);
+  assert.equal((await api('POST', '/api/hotels/prado/quotes', { token: owner, body: { ...body, items: [] } })).status, 400);
+  assert.equal((await api('POST', '/api/hotels/prado/quotes', { token: owner, body: { ...body, client_name: '' } })).status, 400);
+  const list = await api('GET', '/api/hotels/prado/quotes', { token: conta });
+  assert.ok(list.data.some((q) => q.number === b.data.number && q.nights === 3));
+  assert.equal((await api('POST', `/api/quotes/${b.data.id}/status`, { token: conta, body: { status: 'aceptada' } })).status, 200);
+  assert.equal((await api('GET', '/api/hotels/prado/quotes', { token: recep })).status, 403);
+  assert.equal((await api('POST', '/api/hotels/prado/quotes', { token: recep, body })).status, 403);
+  assert.equal((await api('GET', '/api/hotels/prokinto/quotes', { token: owner })).status, 400);
+});
+
 test('desactivar un usuario cierra sus sesiones', async () => {
   const u = (await api('GET', '/api/users', { token: owner })).data.find((x) => x.email === 'rec@example.com');
   await api('PATCH', `/api/users/${u.id}`, { token: owner, body: { active: false } });
