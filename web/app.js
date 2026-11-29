@@ -1335,7 +1335,7 @@ function quoteSheet(h, base) {
     <div class="row"><label>RTN<input id="q-rtn" value="${esc(base?.client_rtn || '')}" inputmode="numeric" autocomplete="off"></label><label>Contacto<input id="q-ct" value="${esc(base?.contact || '')}" autocomplete="off"></label></div>
     <div class="row"><label>Teléfono<input id="q-ph" type="tel" inputmode="tel" value="${esc(base?.phone || '')}"></label><label>Correo<input id="q-em" type="email" inputmode="email" value="${esc(base?.email || '')}" autocomplete="off"></label></div>
     <h3 style="font-size:17px">Habitaciones</h3>
-    <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
+    <ul class="list qitems">${types.map((t) => `<li><div class="d"><b>${esc(t)}</b><small>${info.capacity?.[t] ? `Hasta ${info.capacity[t]} persona${info.capacity[t] === 1 ? '' : 's'}` : ''}</small>
       <label class="qprice">Precio/noche (L)<input type="number" min="0" step="any" inputmode="decimal" data-qp="${esc(t)}" value="${price[t]}"></label></div>
       <div class="stepper"><button type="button" data-qm="${esc(t)}" aria-label="Menos">−</button><input type="number" min="0" max="50" inputmode="numeric" data-qq="${esc(t)}" value="${qty[t]}"><button type="button" data-qa="${esc(t)}" aria-label="Más">+</button></div>
       <label class="qdesc">Descripción (opcional)<textarea rows="2" data-qd="${esc(t)}" maxlength="240" placeholder="Ej. Incluye desayuno, WiFi y aire acondicionado">${esc(desc[t])}</textarea></label></li>`).join('')}</ul>
@@ -1448,7 +1448,7 @@ async function quoteCanvas(h, q) {
   const money2 = (v) => 'L ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   its.forEach((it, i) => {
     const cap = info.capacity?.[it.type];
-    const sub = [cap ? `${cap} persona${cap === 1 ? '' : 's'}` : '', it.desc || ''].filter(Boolean).join(' · ');
+    const sub = [cap ? `Hasta ${cap} persona${cap === 1 ? '' : 's'}` : '', it.desc || ''].filter(Boolean).join(' · ');
     const subL = sub ? wrap(sub, 72, 7.4) : [];
     const rh = Math.max(11, 7.5 + subL.length * 3.3 + 2);
     if (i % 2) { g.fillStyle = '#faf8f3'; g.fillRect(x(L), x(y), x(CW), x(rh)); }
