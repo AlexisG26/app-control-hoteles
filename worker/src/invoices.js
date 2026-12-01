@@ -13,8 +13,15 @@ export async function draftInvoices(env, user, hotelId, { from, to } = {}) {
   if (!isDate(to)) to = today;
   if (!isDate(from)) from = '2000-01-01';
   if (from > to) throw bad('Revisa las fechas del periodo.');
+  const hb = await env.DB.prepare('SELECT billing_clients FROM hotels WHERE id = ?').bind(hotelId).first();
+  let billing = []; try { billing = JSON.parse(hb?.billing_clients || '[]'); } catch { /* vacío */ }
+  const canon = (company) => {
+    const k = nameKey(company);
+    const c = billing.find((b) => nameKey(b.name) === k || (b.aliases || []).some((a) => nameKey(a) === k));
+    return c ? { name: c.name, rtn: c.rtn || null, legal: c.legal_name || null } : { name: company, rtn: null, legal: null };
+  };
   const { results } = await env.DB.prepare(
-    `SELECT x.stay_id, x.kind, x.room, x.local_date, x.nights, x.amount, x.paid_amount, x.company, x.room_type, x.concept,
+    `SELECT x.stay_id, x.kind, x.po, x.room, x.local_date, x.nights, x.amount, x.paid_amount, x.company, x.room_type, x.concept,
             s.guest, s.guest_id, s.company AS stay_company
        FROM sales x LEFT JOIN stays s ON s.id = x.stay_id
       WHERE x.hotel_id = ? AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.kind IN ('hospedaje', 'hora')
@@ -29,11 +36,12 @@ export async function draftInvoices(env, user, hotelId, { from, to } = {}) {
     if (!st) {
       const guest = (x.guest || String(x.concept || '').split(' · ')[1] || 'Cliente').replace(/ \(por hora.*$/, '').trim();
       const company = x.company || x.stay_company || null;
-      st = { start: x.local_date, kind: x.kind, guest, gkey: x.guest_id ? 'G' + x.guest_id : 'N' + nameKey(guest), company, rooms: new Set(), room_type: x.room_type, nights: 0, total: 0, balance: 0 };
+      st = { pos: new Set(), start: x.local_date, kind: x.kind, guest, gkey: x.guest_id ? 'G' + x.guest_id : 'N' + nameKey(guest), company, rooms: new Set(), room_type: x.room_type, nights: 0, total: 0, balance: 0 };
       stays.set(key, st);
     }
     if (x.local_date < st.start) st.start = x.local_date;
     st.rooms.add(x.room);
+    if (x.po) st.pos.add(String(x.po).trim());
     st.nights += x.kind === 'hora' ? 0 : (x.nights || 1);
     st.total += x.amount; st.balance += x.amount - (x.paid_amount || 0);
   }
@@ -41,25 +49,31 @@ export async function draftInvoices(env, user, hotelId, { from, to } = {}) {
   const groups = new Map();
   const sorted = [...stays.values()].filter((s) => s.start >= from && s.start <= to).sort((a, b) => a.start.localeCompare(b.start));
   for (const s of sorted) {
-    const client = s.company || s.guest;
-    const ck = s.company ? 'C' + nameKey(s.company) : s.gkey;
-    if (!groups.has(ck)) groups.set(ck, { client, is_company: !!s.company, lines: [] });
+    const cc = canon(s.company);
+    const client = cc.name;
+    const ck = 'C' + nameKey(cc.name);
+    if (!groups.has(ck)) groups.set(ck, { client, client_rtn: cc.rtn, legal_name: cc.legal, is_company: true, lines: [] });
     const g = groups.get(ck);
     const price = s.kind === 'hora' ? r2(s.total) : r2(s.total / Math.max(1, s.nights));
     const prev = s.kind === 'hora' ? null : g.lines.slice().reverse().find((l) => l.gkey === s.gkey && l.kind === 'noche');
     if (prev && prev.to === s.start && prev.price === price) {
       prev.to = addDays(s.start, s.nights); prev.nights += s.nights; prev.total = r2(prev.total + s.total); prev.balance = r2(prev.balance + s.balance);
-      s.rooms.forEach((r) => prev.rooms.add(r)); prev.stays++;
+      s.rooms.forEach((r) => prev.rooms.add(r)); s.pos.forEach((p) => prev.pos.add(p)); prev.stays++;
     } else {
-      g.lines.push({ gkey: s.gkey, kind: s.kind === 'hora' ? 'hora' : 'noche', guest: s.guest, rooms: new Set(s.rooms), room_type: s.room_type,
+      g.lines.push({ gkey: s.gkey, pos: new Set(s.pos), company_as: s.company, kind: s.kind === 'hora' ? 'hora' : 'noche', guest: s.guest, rooms: new Set(s.rooms), room_type: s.room_type,
         from: s.start, to: s.kind === 'hora' ? s.start : addDays(s.start, s.nights), nights: s.nights, price, total: r2(s.total), balance: r2(s.balance), stays: 1 });
     }
   }
-  const out = [...groups.values()].map((g) => {
-    const lines = g.lines.map(({ gkey, ...l }) => ({ ...l, rooms: [...l.rooms].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })) }));
-    return { ...g, lines, total: r2(lines.reduce((a, l) => a + l.total, 0)), balance: r2(lines.reduce((a, l) => a + l.balance, 0)),
-      from: lines.reduce((a, l) => (l.from < a ? l.from : a), lines[0].from), to: lines.reduce((a, l) => (l.to > a ? l.to : a), lines[0].to) };
-  }).sort((a, b) => b.is_company - a.is_company || a.client.localeCompare(b.client, 'es'));
+  // Una factura por persona (cada estadía o noches seguidas), como lo piden las empresas con orden de compra.
+  const out = [];
+  for (const g of groups.values()) {
+    for (const { gkey, pos, ...l } of g.lines) {
+      const line = { ...l, rooms: [...l.rooms].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })) };
+      out.push({ client: g.client, client_rtn: g.client_rtn, legal_name: g.legal_name, is_company: true, guest: l.guest, po: [...pos].join(', ') || null,
+        lines: [line], total: line.total, balance: line.balance, from: line.from, to: line.to });
+    }
+  }
+  out.sort((a, b) => a.client.localeCompare(b.client, 'es') || a.from.localeCompare(b.from) || a.guest.localeCompare(b.guest, 'es'));
   const last = await env.DB.prepare('SELECT MAX(number) AS n FROM invoices WHERE hotel_id = ?').bind(hotelId).first();
   return { from, to, invoices: out, next_number: last?.n ? last.n + 1 : null };
 }
@@ -88,7 +102,7 @@ export async function saveInvoices(env, user, hotelId, b) {
     if (!lines.length) throw bad('Una factura no tiene cargos.');
     const client = cleanStr(v.client, 120);
     if (!client || !isDate(v.from) || !isDate(v.to)) throw bad('Faltan datos de una factura.');
-    return { number, client, is_company: v.is_company ? 1 : 0, from: v.from, to: v.to, lines, total: r2(lines.reduce((a, l) => a + l.total, 0)), balance: r2(lines.reduce((a, l) => a + l.balance, 0)) };
+    return { number, client, guest: cleanStr(v.guest, 160) || null, po: cleanStr(v.po, 80) || null, client_rtn: cleanStr(v.client_rtn, 30) || null, is_company: v.is_company ? 1 : 0, from: v.from, to: v.to, lines, total: r2(lines.reduce((a, l) => a + l.total, 0)), balance: r2(lines.reduce((a, l) => a + l.balance, 0)) };
   });
   const nums = clean.map((v) => v.number);
   if (new Set(nums).size !== nums.length) throw bad('Hay números de factura repetidos.');
@@ -97,8 +111,8 @@ export async function saveInvoices(env, user, hotelId, b) {
   const now = Date.now();
   for (const v of clean) {
     await env.DB.prepare(
-      `INSERT INTO invoices (hotel_id, number, client, is_company, period_from, period_to, lines, total, balance, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(hotelId, v.number, v.client, v.is_company, v.from, v.to, JSON.stringify(v.lines), v.total, v.balance, now, user.id).run();
+      `INSERT INTO invoices (hotel_id, number, client, guest, po, client_rtn, is_company, period_from, period_to, lines, total, balance, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(hotelId, v.number, v.client, v.guest, v.po, v.client_rtn, v.is_company, v.from, v.to, JSON.stringify(v.lines), v.total, v.balance, now, user.id).run();
   }
   await audit(env, user, 'facturas_archivadas', 'invoice', nums[0], { hotel: hotelId, numbers: nums, total: r2(clean.reduce((a, v) => a + v.total, 0)) });
   return { ok: true, count: clean.length };

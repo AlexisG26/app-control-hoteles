@@ -1306,7 +1306,7 @@ async function viewCotizaciones(h) {
         <small>${hnShort(q.created_at)} · ${rooms} hab. · ${q.check_in ? `${hnShort(parseD(q.check_in))} → ${hnShort(parseD(q.check_out))} · ${q.nights} noche${q.nights === 1 ? '' : 's'}` : 'precio por noche'}</small></div>
         <span class="m">${fmt(q.total)}</span></li>`;
     }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>
-    ${invs.length ? `<h2>Facturas archivadas</h2><section class="panel"><ul class="list">${invs.map((v) => `<li class="tap" data-iv="${v.id}"><div class="d"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b>
+    ${invs.length ? `<h2>Facturas archivadas</h2><section class="panel"><ul class="list">${invs.map((v) => `<li class="tap" data-iv="${v.id}"><div class="d"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b>${v.guest ? `<small>${esc(v.guest)}</small>` : ''}
       <small>${ddmmyy(v.period_from)} al ${ddmmyy(v.period_to)} · ${v.lines.length} línea${v.lines.length === 1 ? '' : 's'} · archivada ${hnShort(v.created_at)}</small></div><span class="m">${fmt(v.total)}</span></li>`).join('')}</ul></section>` : ''}`;
   app.querySelectorAll('[data-iv]').forEach((li) => { li.onclick = () => invoiceActions(h, invs.find((v) => v.id === +li.dataset.iv)); });
   $('newq').onclick = () => quoteSheet(h);
@@ -1547,7 +1547,7 @@ function invoiceRows(v) {
       desc: `Hab.${tipo} ${l.rooms.join(', ')}${who} · del ${ddmm(l.from)} al ${ddmm(l.to)} · ${l.nights} noche${l.nights === 1 ? '' : 's'}${l.balance < l.total - 0.009 ? ' (saldo ' + fmt(l.balance) + ')' : ''}` };
   });
 }
-const invForPdf = (v) => ({ no: v.number ?? v.no, client: v.client, date: v.date || hnDate(v.created_at || Date.now()), total: v.total, lines: invoiceRows(v) });
+const invForPdf = (v) => ({ no: v.number ?? v.no, client: v.legal_name || v.client, rtn: v.client_rtn, po: v.po, date: v.date || hnDate(v.created_at || Date.now()), total: v.total, lines: invoiceRows({ ...v, is_company: true }) });
 async function shareInvoices(h, arr, name) {
   const fis = FISCAL[h.id] || FISCAL.prado;
   const pages = []; for (const v of arr) pages.push(await invoiceCanvas(h, invForPdf(v), fis));
@@ -1566,13 +1566,16 @@ async function invoiceDraftsSheet(h, period) {
   const draw = () => {
     invs.forEach((v, i) => { v.number = first + i; v.date = today; });
     sheet(`<h3>Facturas de crédito</h3>
-      <p class="hint">Una factura por empresa con lo que sigue pendiente de pago en el periodo (lo ya pagado no sale). Las noches seguidas de la misma persona salen en una sola línea: del día X al día Y, cuántas noches, precio y total.</p>
+      <p class="hint">Una factura por persona (o por habitación, si eran varios) de cada empresa, con lo que sigue pendiente de pago. Las noches seguidas van juntas: del día X al día Y, cuántas noches, precio y total. Lo ya pagado no sale.</p>
       <div class="row"><label>Desde<input type="date" id="inv-from" value="${from}"></label><label>Hasta<input type="date" id="inv-to" value="${to}"></label></div>
       <label>Primer número de factura<input type="number" id="inv-first" inputmode="numeric" value="${first}"></label>
-      ${invs.length ? invs.map((v, i) => `<section class="panel"><div class="sec-head"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b><span class="m"><b>${fmt(v.total)}</b></span></div>
-        <small class="hint">${ddmmyy(v.from)} al ${ddmmyy(v.to)}${v.balance < v.total - 0.009 ? ` · ya abonado ${fmt(v.total - v.balance)}` : ''}</small>
-        <ul class="list">${invoiceRows(v).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${r.qty} × ${fmt(r.price)} = <b>${fmt(r.total)}</b></span></li>`).join('')}</ul>
-        <button class="mini primary" data-inv="${i}">Ver PDF</button></section>`).join('')
+      ${invs.length ? [...new Set(invs.map((v) => v.client))].map((cl) => {
+        const mine = invs.map((v, i) => [v, i]).filter(([v]) => v.client === cl);
+        return `<h2>${esc(cl)} <small class="hint">${mine.length} factura${mine.length === 1 ? '' : 's'} · ${fmt(mine.reduce((a, [v]) => a + v.total, 0))}${mine[0][0].client_rtn ? ' · RTN ' + esc(mine[0][0].client_rtn) : ' · RTN pendiente'}</small></h2>
+        <section class="panel"><ul class="list">${mine.map(([v, i]) => { const r = invoiceRows({ ...v, is_company: false })[0]; return `<li><div class="d"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.guest)}</b>
+          <small>${esc(r.desc)}${v.po ? ' · O.C. ' + esc(v.po) : ''}</small><small>${r.qty} × ${fmt(r.price)}</small></div>
+          <span class="m">${fmt(v.total)}</span><button class="mini primary" data-inv="${i}">PDF</button></li>`; }).join('')}</ul></section>`;
+      }).join('')
         + `<p class="hint">${invs.length} factura${invs.length === 1 ? '' : 's'} · Total a crédito: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
         <button class="btn" id="save">${icon('doc')} Archivar todas y sacar el PDF</button>` : '<p class="hint">Ninguna empresa tiene cuentas pendientes en ese periodo.</p>'}
       ${invs.some((v) => v.number < fis.from || v.number > fis.to) ? `<div class="banner">Algún número queda fuera del rango autorizado (${fis.from}–${fis.to}).</div>` : ''}
@@ -1583,10 +1586,10 @@ async function invoiceDraftsSheet(h, period) {
       const rep = () => { const f = $('inv-from').value, t = $('inv-to').value; if (f && t) { invoiceDraftsSheet(h, { from: f, to: t }).catch((e) => toast(e.message)); } };
       $('inv-from').onchange = rep; $('inv-to').onchange = rep;
       $('sheetHost').querySelectorAll('[data-inv]').forEach((b) => {
-        b.onclick = async () => { b.disabled = true; try { const v = invs[+b.dataset.inv]; await shareInvoices(h, [v], `Factura-${String(v.number).padStart(6, '0')}-${v.client.replace(/[^\p{L}\p{N}]+/gu, '-')}.pdf`); } catch (er) { $('err').textContent = er.message; } b.disabled = false; };
+        b.onclick = async () => { b.disabled = true; try { const v = invs[+b.dataset.inv]; await shareInvoices(h, [v], `Factura-${String(v.number).padStart(6, '0')}-${String(v.guest || v.client).replace(/[^\p{L}\p{N}]+/gu, '-')}.pdf`); } catch (er) { $('err').textContent = er.message; } b.disabled = false; };
       });
       if ($('save')) $('save').onclick = (e) => act(e.target, async () => {
-        await api('POST', `/api/hotels/${h.id}/invoices`, { invoices: invs.map((v) => ({ number: v.number, client: v.client, is_company: v.is_company, from: v.from, to: v.to, lines: v.lines })) });
+        await api('POST', `/api/hotels/${h.id}/invoices`, { invoices: invs.map((v) => ({ number: v.number, client: v.client, guest: v.guest, po: v.po, client_rtn: v.client_rtn, is_company: true, from: v.from, to: v.to, lines: v.lines })) });
         LS.set('ch-inv-first-' + h.id, first + invs.length);
         shareInvoices(h, invs, `Facturas-${from}-al-${to}.pdf`).catch(() => {});
       }, 'Facturas archivadas');
@@ -1595,7 +1598,7 @@ async function invoiceDraftsSheet(h, period) {
   draw();
 }
 function invoiceActions(h, v) {
-  sheet(`<h3>Factura N.º ${String(v.number).padStart(6, '0')}</h3><p><b>${esc(v.client)}</b></p>
+  sheet(`<h3>Factura N.º ${String(v.number).padStart(6, '0')}</h3><p><b>${esc(v.client)}</b>${v.guest ? ' · ' + esc(v.guest) : ''}${v.po ? ' · O.C. ' + esc(v.po) : ''}</p>
     <p class="hint">${ddmmyy(v.period_from)} al ${ddmmyy(v.period_to)} · ${fmt(v.total)} · archivada ${hnShort(v.created_at)}${v.created_by_name ? ' por ' + esc(v.created_by_name) : ''}</p>
     <ul class="list">${invoiceRows(v).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${fmt(r.total)}</span></li>`).join('')}</ul>
     <button class="btn" id="pdf">${icon('doc')} Ver o compartir PDF</button>
@@ -1641,10 +1644,11 @@ async function invoiceCanvas(h, v, fis) {
   text('Contado', L + 88, rowsY[0], { size: 8.4, w: 700 }); box(L + 105, y + 1.6, 9, 4.6, 1);
   text('Crédito', L + 130, rowsY[0], { size: 8.4, w: 700 }); box(L + 147, y + 1.6, 9, 4.6, 1); text('X', L + 151.5, rowsY[0], { size: 9.5, w: 700, align: 'center' });
   text('Cliente:', L + 2, rowsY[1], { size: 8.4, w: 700, it: true }); text(v.client, L + 17, rowsY[1], { size: 9.5, max: CW - 20 });
-  text('R.T.N.', L + 2, rowsY[2], { size: 8.4, w: 700, it: true }); text('(pendiente)', L + 17, rowsY[2], { size: 8.4, color: MUT, it: true });
+  text('R.T.N.', L + 2, rowsY[2], { size: 8.4, w: 700, it: true }); if (v.rtn) text(v.rtn, L + 17, rowsY[2], { size: 9.5 }); else text('(pendiente)', L + 17, rowsY[2], { size: 8.4, color: MUT, it: true });
   vl(L + 86, y + 14.1, y + 20.6); text('Tel.:', L + 88, rowsY[2], { size: 8.4, w: 700, it: true });
   text('Dirección:', L + 2, rowsY[3], { size: 8.4, w: 700, it: true });
   text('N° de Orden de Compra Exenta:', L + 2, rowsY[4], { size: 8.4, w: 700, it: true });
+  if (v.po) text(v.po, L + 50, rowsY[4], { size: 9.5, max: CW - 52 });
   hl(L, R, rowsY[4] + 1.6);
   text('N° de Registro Exonerado:', L + 2, rowsY[4] + 5.2, { size: 8.4, w: 700, it: true });
   text('N° de Registro SAG:', L + 100, rowsY[4] + 5.2, { size: 8.4, w: 700, it: true });
