@@ -1297,6 +1297,7 @@ async function viewCotizaciones(h) {
     <div class="sec-head"><h1 class="page-title">Cotizaciones</h1>${me.user.is_owner ? '<button class="btn ghost small" id="qacc">Cuentas para transferir</button>' : ''}</div>
     ${me.user.is_owner && !(quoteInfo(h).accounts || []).length ? '<div class="banner info">Agrega la cuenta para transferencias y saldrá en cada PDF. <button class="mini" id="qacc2">Agregar</button></div>' : ''}
     <button class="btn" id="newq">+ Nueva cotización</button>
+    <button class="btn ghost" id="invd">${icon('doc')} Facturas de cuentas pendientes (borrador)</button>
     <section class="panel">${list.length ? `<ul class="list">${list.map((q) => {
       const st = q.expired ? ['t-warn', 'Vencida'] : Q_STATUS[q.status];
       const rooms = q.items.reduce((a, it) => a + it.qty, 0);
@@ -1306,6 +1307,7 @@ async function viewCotizaciones(h) {
         <span class="m">${fmt(q.total)}</span></li>`;
     }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>`;
   $('newq').onclick = () => quoteSheet(h);
+  $('invd').onclick = () => invoiceDraftsSheet(h);
   if ($('qacc')) $('qacc').onclick = () => accountsSheet(h);
   if ($('qacc2')) $('qacc2').onclick = () => accountsSheet(h);
   app.querySelectorAll('[data-q]').forEach((li) => { li.onclick = () => quoteActions(h, list.find((q) => q.id === +li.dataset.q)); });
@@ -1525,22 +1527,197 @@ async function quoteCanvas(h, q) {
   text(`${h.name} · ${info.address ? info.address.split(',')[0] + ', ' : ''}${(info.city || '').split(',')[0]}${info.phone ? ' · Cel. ' + info.phone : ''} · Gracias por su preferencia`, 215.9 / 2, 279.4 - 10, { size: 7.2, color: MUT, align: 'center' });
   return c;
 }
+// ---- Borradores de factura de las cuentas pendientes (mismo formato que el talonario) ----
+const FISCAL = {
+  prado: { cai: '521C95-DD0CE0-EB0EE0-63BE03-09092D-31', prefix: '001-001-01-00', from: 2551, to: 3150, issued: '18/05/2026', limit: '18/05/2027' },
+};
+const ddmm = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+function pendingInvoices(list) {
+  const groups = new Map();
+  for (const s of list) {
+    if (!(s.balance > 0)) continue;
+    const parts = String(s.concept || '').split(' · ');
+    const guest = (parts[1] || '').replace(/ \(por hora.*$/, '').trim();
+    const key = s.company || guest || 'Cliente';
+    if (!groups.has(key)) groups.set(key, { client: key, company: !!s.company, lines: [], guests: new Set() });
+    const g = groups.get(key);
+    if (guest) g.guests.add(guest);
+    const n = s.kind === 'hora' ? 1 : (s.nights_left || s.nights || 1);
+    const partial = s.paid_amount > 0;
+    const last = s.nights > 1 ? addDays(s.local_date, s.nights - 1) : null;
+    const what = s.kind === 'hora' ? 'Habitación por hora' : `Habitación ${s.room_type || ''}`.trim();
+    g.lines.push({
+      qty: n, price: Math.round(s.balance / n * 100) / 100, total: s.balance, date: s.local_date,
+      desc: `${what} · Hab. ${s.room} · ${last ? `${ddmm(s.local_date)} al ${ddmm(last)}` : ddmm(s.local_date)}${s.company && guest ? ` · ${guest}` : ''}${partial ? ' (saldo)' : ''}`,
+    });
+  }
+  return [...groups.values()].map((g) => ({ ...g, guests: [...g.guests], total: Math.round(g.lines.reduce((a, l) => a + l.total, 0) * 100) / 100 }))
+    .sort((a, b) => b.company - a.company || a.client.localeCompare(b.client));
+}
+async function invoiceDraftsSheet(h) {
+  const list = await api('GET', `/api/hotels/${h.id}/pending`);
+  const invs = pendingInvoices(list);
+  const fis = FISCAL[h.id] || FISCAL.prado;
+  const today = hnDate();
+  const draw = () => {
+    const first = Math.max(1, Math.floor(+LS.get('ch-inv-first-' + h.id, 2669)));
+    invs.forEach((v, i) => { v.no = first + i; v.date = today; });
+    sheet(`<h3>Facturas pendientes (borrador)</h3>
+      <p class="hint">Una factura por cliente o empresa con todo lo que debe, en el formato del talonario. Es un borrador: el RTN queda en blanco y no sustituye la factura autorizada.</p>
+      <label>Primer número de factura<input type="number" id="inv-first" inputmode="numeric" value="${first}"></label>
+      ${invs.length ? `<ul class="list">${invs.map((v, i) => `<li><div class="d"><b>N.º ${String(v.no).padStart(6, '0')} · ${esc(v.client)}</b>
+        <small>${v.lines.length} cargo${v.lines.length === 1 ? '' : 's'}${v.company && v.guests.length ? ' · ' + esc(v.guests.join(', ')) : ''}</small></div>
+        <span class="m">${fmt(v.total)}</span><button class="mini primary" data-inv="${i}">PDF</button></li>`).join('')}</ul>
+        <p class="hint">Total pendiente: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
+        <button class="btn" id="all">${icon('doc')} Todas en un PDF</button>` : '<p class="hint">No hay cuentas pendientes por cobrar.</p>'}
+      ${invs.some((v) => v.no < fis.from || v.no > fis.to) ? `<div class="banner">Algún número queda fuera del rango autorizado (${fis.from}–${fis.to}).</div>` : ''}
+      <div class="err" id="err"></div>
+      <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
+      $('c').onclick = closeSheet;
+      $('inv-first').onchange = () => { LS.set('ch-inv-first-' + h.id, Math.floor(+$('inv-first').value) || 2669); draw(); };
+      const go = async (btn, arr) => {
+        btn.disabled = true;
+        try {
+          const pages = []; for (const v of arr) pages.push(await invoiceCanvas(h, v, fis));
+          await sharePdf(await canvasToPdf(pages), arr.length === 1 ? `Factura-borrador-${String(arr[0].no).padStart(6, '0')}-${arr[0].client.replace(/[^\p{L}\p{N}]+/gu, '-')}.pdf` : `Facturas-pendientes-${today}.pdf`, 'Facturas pendientes');
+        } catch (er) { $('err').textContent = er.message; }
+        btn.disabled = false;
+      };
+      $('sheetHost').querySelectorAll('[data-inv]').forEach((b) => { b.onclick = () => go(b, [invs[+b.dataset.inv]]); });
+      if ($('all')) $('all').onclick = (e) => go(e.target, invs);
+    });
+  };
+  draw();
+}
+async function invoiceCanvas(h, v, fis) {
+  const info = quoteInfo(h);
+  const DPI = 200, MM = DPI / 25.4, W = Math.round(8.5 * DPI), H = Math.round(11 * DPI);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const F = 'Helvetica, Arial, sans-serif', INK = '#1c1a18', MUT = '#5f5a52', RED = '#c8102e';
+  const x = (mm) => mm * MM, pt = (p) => p * DPI / 72;
+  const text = (t, xm, ym, { size = 10, w = 400, color = INK, align = 'left', max, it } = {}) => { g.font = `${it ? 'italic ' : ''}${w} ${pt(size)}px ${F}`; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(String(t ?? ''), x(xm), x(ym), max ? x(max) : undefined); };
+  const box = (xm, ym, wm, hm, r = 2) => { g.beginPath(); g.roundRect(x(xm), x(ym), x(wm), x(hm), x(r)); g.strokeStyle = INK; g.lineWidth = x(0.35); g.stroke(); };
+  const hl = (x1, x2, ym, w = 0.25) => { g.fillStyle = INK; g.fillRect(x(x1), x(ym), x(x2 - x1), x(w)); };
+  const vl = (xm, y1, y2) => { g.fillStyle = INK; g.fillRect(x(xm), x(y1), x(0.25), x(y2 - y1)); };
+  const money2 = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const L = 16, R = 215.9 - 16, CW = R - L;
+  // Marca de agua
+  g.save(); g.translate(W / 2, H / 2); g.rotate(-Math.PI / 6); g.font = `700 ${pt(92)}px ${F}`; g.fillStyle = 'rgba(200,16,46,0.07)'; g.textAlign = 'center'; g.fillText('BORRADOR', 0, x(10)); g.restore();
+  // Encabezado
+  try { g.drawImage(await loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO_SVG)), x(L), x(12), x(52), x(22.5)); } catch { /* sin logo */ }
+  const hx = L + 52 + (CW - 52) / 2;
+  text(h.name.toUpperCase(), hx, 19, { size: 17, w: 700, align: 'center', it: true });
+  [[info.owner ? 'Prop. ' + String(info.owner).replace(/^Prop\.?\s*/i, '') : '', 7.4, 700],
+    [[info.phone && 'Cel.: ' + info.phone, info.email && 'E-mail: ' + info.email].filter(Boolean).join(' - '), 7.4, 400],
+    [info.address || '', 7.4, 400], [info.city || '', 7.4, 400], [info.rtn ? 'R.T.N. ' + info.rtn : '', 7.6, 700]]
+    .filter(([t]) => t).forEach(([t, sz, w], i) => text(t, hx, 23.5 + i * 3.4, { size: sz, w, align: 'center', it: true }));
+  // Datos del cliente
+  let y = 41;
+  box(L, y, CW, 38);
+  const rowsY = [y + 6, y + 12.5, y + 19, y + 25.5, y + 32];
+  rowsY.slice(0, 4).forEach((yy) => hl(L, R, yy + 1.6));
+  const [d1, m1, a1] = [v.date.slice(8, 10), v.date.slice(5, 7), v.date.slice(2, 4)];
+  text('Fecha:', L + 2, rowsY[0], { size: 8.4, w: 700, it: true }); text(`${d1}  /  ${m1}  /  ${a1}`, L + 14, rowsY[0], { size: 9.5 });
+  vl(L + 86, y, y + 7.6);
+  text('Contado', L + 88, rowsY[0], { size: 8.4, w: 700 }); box(L + 105, y + 1.6, 9, 4.6, 1);
+  text('Crédito', L + 130, rowsY[0], { size: 8.4, w: 700 }); box(L + 147, y + 1.6, 9, 4.6, 1); text('X', L + 151.5, rowsY[0], { size: 9.5, w: 700, align: 'center' });
+  text('Cliente:', L + 2, rowsY[1], { size: 8.4, w: 700, it: true }); text(v.client, L + 17, rowsY[1], { size: 9.5, max: CW - 20 });
+  text('R.T.N.', L + 2, rowsY[2], { size: 8.4, w: 700, it: true }); text('(pendiente)', L + 17, rowsY[2], { size: 8.4, color: MUT, it: true });
+  vl(L + 86, y + 14.1, y + 20.6); text('Tel.:', L + 88, rowsY[2], { size: 8.4, w: 700, it: true });
+  text('Dirección:', L + 2, rowsY[3], { size: 8.4, w: 700, it: true });
+  text('N° de Orden de Compra Exenta:', L + 2, rowsY[4], { size: 8.4, w: 700, it: true });
+  hl(L, R, rowsY[4] + 1.6);
+  text('N° de Registro Exonerado:', L + 2, rowsY[4] + 5.2, { size: 8.4, w: 700, it: true });
+  text('N° de Registro SAG:', L + 100, rowsY[4] + 5.2, { size: 8.4, w: 700, it: true });
+  // Tabla
+  y = 82;
+  const cQ = L + 12, cD = L + 118, cP = L + 150, TH = 7, ROWS = 14, RH = 6.6;
+  const lines = v.lines.slice();
+  const extra = Math.max(0, lines.length - ROWS);
+  const rows = ROWS + extra;
+  const rh = extra ? Math.max(4.6, (ROWS * RH) / rows) : RH;
+  box(L, y, CW, TH + rows * rh);
+  text('Cant.', L + 6, y + 4.9, { size: 8.4, w: 700, align: 'center' }); text('Descripción', (cQ + cD) / 2, y + 4.9, { size: 8.4, w: 700, align: 'center' });
+  text('Precio Unit.', (cD + cP) / 2, y + 4.9, { size: 8.4, w: 700, align: 'center' }); text('Total', (cP + R) / 2, y + 4.9, { size: 8.4, w: 700, align: 'center' });
+  hl(L, R, y + TH);
+  [cQ, cD, cP].forEach((cx) => vl(cx, y, y + TH + rows * rh));
+  const ty = y + TH;
+  for (let i = 1; i < rows; i++) { g.fillStyle = '#b9b4aa'; g.fillRect(x(L), x(ty + i * rh), x(CW), x(0.18)); }
+  const fs = extra ? 7.4 : 8.6;
+  lines.forEach((l, i) => {
+    const yy = ty + i * rh + rh * 0.68;
+    text(String(l.qty), L + 6, yy, { size: fs, align: 'center' });
+    text(l.desc, cQ + 2, yy, { size: fs, max: cD - cQ - 4 });
+    text(money2(l.price), cP - 2, yy, { size: fs, align: 'right' });
+    text(money2(l.total), R - 2, yy, { size: fs, align: 'right' });
+  });
+  // Pie: datos fiscales a la izquierda, totales a la derecha
+  y = ty + rows * rh + 4;
+  const isv = (h.tax_isv ?? 15) / 100, tur = (h.tax_tourism ?? 4) / 100;
+  const total = v.total, base = Math.round(total / (1 + isv + tur) * 100) / 100;
+  const vIsv = Math.round(base * isv * 100) / 100, vTur = Math.round((total - base - vIsv) * 100) / 100;
+  const tx = L + 104, tw = R - tx, bh = 6.4;
+  [['Descuentos y Rebajas Otorgados L.', ''], ['Importe Exonerado L.', ''], ['Importe Exento L.', ''], ['Importe Gravado 15% L.', money2(base)], ['Importe Gravado 18% L.', ''],
+    ['15% I.S.V. L.', money2(vIsv)], ['18% I.S.V. L.', ''], ['4% I.T. L.', money2(vTur)], ['TOTAL A PAGAR L.', money2(total)]].forEach(([k, val], i) => {
+    const yy = y + i * (bh + 1);
+    box(tx, yy, tw, bh, 1.5); vl(tx + tw * 0.62, yy, yy + bh);
+    const last = i === 8;
+    text(k, tx + tw * 0.62 - 1.5, yy + 4.4, { size: i === 0 ? 6.6 : 8, w: 700, align: 'right', it: true });
+    text(val, R - 2, yy + 4.4, { size: last ? 9.5 : 8.6, w: last ? 700 : 400, align: 'right' });
+  });
+  text(`Rango Autorizado: ${fis.prefix.slice(0, 10)}-${String(fis.from).padStart(8, '0')} / ${fis.prefix.slice(0, 10)}-${String(fis.to).padStart(8, '0')}`, L + 2, y + 4, { size: 7.2, w: 700 });
+  text(`Fecha de Emisión: ${fis.issued} - Fecha límite de Emisión ${fis.limit}`, L + 2, y + 8, { size: 7.2, w: 700 });
+  text(`C.A.I. ${fis.cai}`, L + 2, y + 13, { size: 8.6, w: 700 });
+  hl(L + 22, L + 82, y + 33, 0.3); text('Firma', L + 52, y + 37, { size: 8.4, w: 700, align: 'center' });
+  const sonY = y + 44;
+  box(L, sonY, tx - L - 2, 18, 1.5);
+  text('Son:', L + 2, sonY + 5, { size: 9, w: 700 });
+  g.font = `400 ${pt(8.4)}px ${F}`;
+  const words = (numeroEnLetras(total) + ' lempiras' + (Number.isInteger(total) ? ' exactos' : '')).replace(/^./, (m) => m.toUpperCase());
+  const ws = words.split(' '); let ln = '', out = [];
+  for (const w of ws) { const t = ln ? ln + ' ' + w : w; if (g.measureText(t).width > x(tx - L - 8) && ln) { out.push(ln); ln = w; } else ln = t; }
+  out.push(ln); out.slice(0, 2).forEach((l, i) => text(l, L + 3, sonY + 10.5 + i * 4, { size: 8.4 }));
+  // Línea final
+  const fy = y + 9 * (bh + 1) + 4;
+  text('La Factura Es Beneficio De Todos, "Exíjala"', L + 2, fy, { size: 8.4, it: true });
+  text('Original: Cliente • Copia: Obligado Tributario Emisor', R, fy, { size: 6.8, align: 'right' });
+  text(`FACTURA ${fis.prefix}`, L + 2, fy + 11, { size: 21, w: 700 });
+  text('Nº ' + String(v.no).padStart(6, '0'), R - 2, fy + 11, { size: 21, w: 700, color: RED, align: 'right' });
+  text('Borrador generado desde Control de Hoteles · no sustituye la factura del talonario autorizado', 215.9 / 2, 279.4 - 6, { size: 6.4, color: MUT, align: 'center' });
+  return c;
+}
+async function sharePdf(blob, name, title) {
+  const file = new File([blob], name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
 // Arma un PDF de una página con la imagen JPEG (formato PDF estándar, sin librerías).
-async function canvasToPdf(canvas) {
-  const jpg = new Uint8Array(await (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+async function canvasToPdf(canvases) {
+  const list = [].concat(canvases);
   const enc = new TextEncoder();
   const parts = []; const offs = []; let len = 0;
   const push = (b) => { const u = typeof b === 'string' ? enc.encode(b) : b; parts.push(u); len += u.length; };
-  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'.replace(/[^\x00-\x7F]/g, ''));
+  push('%PDF-1.4\n');
   const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); for (const b of [].concat(body)) push(b); push('\nendobj\n'); };
   const content = 'q 612 0 0 792 0 0 cm /Im1 Do Q';
+  const N = list.length, page = (k) => 3 + k * 3;
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  obj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>');
-  obj(4, [`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream']);
-  obj(5, [`<< /Length ${content.length} >>\nstream\n`, content, '\nendstream']);
-  const xref = len;
-  push(`xref\n0 6\n0000000000 65535 f \n${offs.slice(1).map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  obj(2, `<< /Type /Pages /Kids [${list.map((_, k) => `${page(k)} 0 R`).join(' ')}] /Count ${N} >>`);
+  for (let k = 0; k < N; k++) {
+    const cv = list[k];
+    const jpg = new Uint8Array(await (await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+    const p = page(k);
+    obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 ${p + 1} 0 R >> >> /Contents ${p + 2} 0 R >>`);
+    obj(p + 1, [`<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream']);
+    obj(p + 2, [`<< /Length ${content.length} >>\nstream\n`, content, '\nendstream']);
+  }
+  const total = 3 + N * 3, xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n${offs.slice(1, total).map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
   return new Blob(parts, { type: 'application/pdf' });
 }
 async function shareQuotePdf(h, q) {
