@@ -1624,7 +1624,6 @@ async function invoiceCanvas(h, v, fis) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   const L = 16, R = 215.9 - 16, CW = R - L;
   // Marca de agua
-  g.save(); g.translate(W / 2, H / 2); g.rotate(-Math.PI / 6); g.font = `700 ${pt(92)}px ${F}`; g.fillStyle = 'rgba(200,16,46,0.07)'; g.textAlign = 'center'; g.fillText('BORRADOR', 0, x(10)); g.restore();
   // Encabezado
   try { g.drawImage(await loadImg('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO_SVG)), x(L), x(12), x(52), x(22.5)); } catch { /* sin logo */ }
   const hx = L + 52 + (CW - 52) / 2;
@@ -1706,7 +1705,10 @@ async function invoiceCanvas(h, v, fis) {
   text('Original: Cliente • Copia: Obligado Tributario Emisor', R, fy, { size: 6.8, align: 'right' });
   text(`FACTURA ${fis.prefix}`, L + 2, fy + 11, { size: 21, w: 700 });
   text('Nº ' + String(v.no).padStart(6, '0'), R - 2, fy + 11, { size: 21, w: 700, color: RED, align: 'right' });
-  text('Borrador generado desde Control de Hoteles · no sustituye la factura del talonario autorizado', 215.9 / 2, 279.4 - 6, { size: 6.4, color: MUT, align: 'center' });
+  // Marca pequeña de borrador abajo, para no tapar la factura
+  g.save(); g.beginPath(); g.roundRect(x(L), x(279.4 - 10.5), x(22), x(6), x(1)); g.strokeStyle = RED; g.lineWidth = x(0.35); g.stroke(); g.restore();
+  text('BORRADOR', L + 11, 279.4 - 6.3, { size: 7.4, w: 700, color: RED, align: 'center' });
+  text('Generado desde Control de Hoteles · no sustituye la factura del talonario autorizado', R, 279.4 - 6.3, { size: 6.4, color: MUT, align: 'right' });
   return c;
 }
 async function sharePdf(blob, name, title) {
