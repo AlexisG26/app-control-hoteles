@@ -1,4 +1,4 @@
-// Facturas de crédito: junta por cliente o empresa las noches pendientes del periodo y une en una
+// Facturas de crédito: junta por empresa las noches que siguen pendientes de pago en el periodo y une en una
 // sola línea las noches seguidas de la misma persona (del día X al día Y, N noches, precio, total).
 import { bad, notFound, cleanStr, money, localDate, addDays, isDate } from './util.js';
 import { requireRole, requireOwner } from './auth.js';
@@ -18,6 +18,7 @@ export async function draftInvoices(env, user, hotelId, { from, to } = {}) {
             s.guest, s.guest_id, s.company AS stay_company
        FROM sales x LEFT JOIN stays s ON s.id = x.stay_id
       WHERE x.hotel_id = ? AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.kind IN ('hospedaje', 'hora')
+        AND x.settled_at IS NULL AND x.paid_amount < x.amount AND COALESCE(x.company, s.company) IS NOT NULL
       ORDER BY x.local_date, x.ts`,
   ).bind(hotelId).all();
   // 1) Una fila por estadía (la estadía y sus extensiones a crédito)

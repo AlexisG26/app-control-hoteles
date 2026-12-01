@@ -880,10 +880,12 @@ test('facturas de crédito: une noches seguidas de la misma persona y archiva', 
   await ins('fanny prueba', 'Empresa Prueba', '2025-03-02', 2, 2800);
   await ins('Fanny Prueba', 'Empresa Prueba', '2025-03-06', 1, 1400);
   await ins('Otro Huésped', 'Empresa Prueba', '2025-03-02', 1, 1400);
+  await ins('Sin Empresa', null, '2025-03-02', 1, 1250);
   const d = await api('GET', '/api/hotels/prado/invoices/draft?from=2025-03-01&to=2025-03-31', { token: conta });
   assert.equal(d.status, 200, JSON.stringify(d.data));
   const inv = d.data.invoices.find((v) => v.client === 'Empresa Prueba');
   assert.ok(inv && inv.is_company);
+  assert.ok(!d.data.invoices.some((v) => v.client === 'Sin Empresa'));
   const fanny = inv.lines.filter((l) => /fanny/i.test(l.guest));
   assert.equal(fanny.length, 2);
   assert.deepEqual([fanny[0].from, fanny[0].to, fanny[0].nights, fanny[0].price, fanny[0].total], ['2025-03-01', '2025-03-04', 3, 1400, 4200]);

@@ -1566,7 +1566,7 @@ async function invoiceDraftsSheet(h, period) {
   const draw = () => {
     invs.forEach((v, i) => { v.number = first + i; v.date = today; });
     sheet(`<h3>Facturas de crédito</h3>
-      <p class="hint">Una factura por empresa (o por cliente sin empresa) con todo lo que se dejó a crédito en el periodo. Las noches seguidas de la misma persona salen en una sola línea: del día X al día Y, cuántas noches, precio y total.</p>
+      <p class="hint">Una factura por empresa con lo que sigue pendiente de pago en el periodo (lo ya pagado no sale). Las noches seguidas de la misma persona salen en una sola línea: del día X al día Y, cuántas noches, precio y total.</p>
       <div class="row"><label>Desde<input type="date" id="inv-from" value="${from}"></label><label>Hasta<input type="date" id="inv-to" value="${to}"></label></div>
       <label>Primer número de factura<input type="number" id="inv-first" inputmode="numeric" value="${first}"></label>
       ${invs.length ? invs.map((v, i) => `<section class="panel"><div class="sec-head"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b><span class="m"><b>${fmt(v.total)}</b></span></div>
@@ -1574,7 +1574,7 @@ async function invoiceDraftsSheet(h, period) {
         <ul class="list">${invoiceRows(v).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${r.qty} × ${fmt(r.price)} = <b>${fmt(r.total)}</b></span></li>`).join('')}</ul>
         <button class="mini primary" data-inv="${i}">Ver PDF</button></section>`).join('')
         + `<p class="hint">${invs.length} factura${invs.length === 1 ? '' : 's'} · Total a crédito: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
-        <button class="btn" id="save">${icon('doc')} Archivar todas y sacar el PDF</button>` : '<p class="hint">No hay nada a crédito en ese periodo.</p>'}
+        <button class="btn" id="save">${icon('doc')} Archivar todas y sacar el PDF</button>` : '<p class="hint">Ninguna empresa tiene cuentas pendientes en ese periodo.</p>'}
       ${invs.some((v) => v.number < fis.from || v.number > fis.to) ? `<div class="banner">Algún número queda fuera del rango autorizado (${fis.from}–${fis.to}).</div>` : ''}
       <div class="err" id="err"></div>
       <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
