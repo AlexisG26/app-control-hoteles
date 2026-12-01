@@ -14,6 +14,7 @@ import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from '
 import { commissionReport, setCommissionRule, setCommissionPaid } from './commissions.js';
 import { uploadStayDoc, listStayDocs, getDoc } from './docs.js';
 import { listQuotes, createQuote, setQuoteStatus, setQuoteAccounts } from './quotes.js';
+import { draftInvoices, listInvoices, saveInvoices, deleteInvoice } from './invoices.js';
 import { handleMcp } from './mcp.js';
 import { notify } from './notify.js';
 
@@ -197,6 +198,11 @@ on('GET', '/api/hotels/:hotel/quotes', async ({ env, user, p }) => json(await li
 on('POST', '/api/hotels/:hotel/quotes', async ({ req, env, user, p }) => json(await createQuote(env, user, p.hotel, await body(req))));
 on('POST', '/api/hotels/:hotel/quote-accounts', async ({ req, env, user, p }) => json(await setQuoteAccounts(env, user, p.hotel, await body(req))));
 on('POST', '/api/quotes/:id/status', async ({ req, env, user, p }) => json(await setQuoteStatus(env, user, p.id, await body(req))));
+// ---------- Facturas de crédito (borradores archivados) ----------
+on('GET', '/api/hotels/:hotel/invoices/draft', async ({ env, user, p, url }) => json(await draftInvoices(env, user, p.hotel, { from: url.searchParams.get('from'), to: url.searchParams.get('to') })));
+on('GET', '/api/hotels/:hotel/invoices', async ({ env, user, p }) => json(await listInvoices(env, user, p.hotel)));
+on('POST', '/api/hotels/:hotel/invoices', async ({ req, env, user, p }) => json(await saveInvoices(env, user, p.hotel, await body(req))));
+on('DELETE', '/api/invoices/:id', async ({ env, user, p }) => json(await deleteInvoice(env, user, p.id)));
 
 // ---------- Usuarios (solo el dueño) ----------
 on('GET', '/api/users', async ({ env, user }) => {

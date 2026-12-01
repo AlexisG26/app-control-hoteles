@@ -1292,12 +1292,12 @@ async function shrink(file, max = 1600) {
 const quoteInfo = (h) => { try { return JSON.parse(h.quote_info || '{}'); } catch { return {}; } };
 const Q_STATUS = { enviada: ['t-info', 'Enviada'], aceptada: ['t-ok', 'Aceptada'], rechazada: ['t-bad', 'Rechazada'] };
 async function viewCotizaciones(h) {
-  const list = await api('GET', `/api/hotels/${h.id}/quotes`);
+  const [list, invs] = await Promise.all([api('GET', `/api/hotels/${h.id}/quotes`), api('GET', `/api/hotels/${h.id}/invoices`).catch(() => [])]);
   app.innerHTML = header({ hotel: h, view: 'cotizaciones' }) + `
     <div class="sec-head"><h1 class="page-title">Cotizaciones</h1>${me.user.is_owner ? '<button class="btn ghost small" id="qacc">Cuentas para transferir</button>' : ''}</div>
     ${me.user.is_owner && !(quoteInfo(h).accounts || []).length ? '<div class="banner info">Agrega la cuenta para transferencias y saldrá en cada PDF. <button class="mini" id="qacc2">Agregar</button></div>' : ''}
     <button class="btn" id="newq">+ Nueva cotización</button>
-    <button class="btn ghost" id="invd">${icon('doc')} Facturas de cuentas pendientes (borrador)</button>
+    <button class="btn ghost" id="invd">${icon('doc')} Facturas de crédito del mes</button>
     <section class="panel">${list.length ? `<ul class="list">${list.map((q) => {
       const st = q.expired ? ['t-warn', 'Vencida'] : Q_STATUS[q.status];
       const rooms = q.items.reduce((a, it) => a + it.qty, 0);
@@ -1305,9 +1305,12 @@ async function viewCotizaciones(h) {
         <small>${esc(q.client_name)}</small>
         <small>${hnShort(q.created_at)} · ${rooms} hab. · ${q.check_in ? `${hnShort(parseD(q.check_in))} → ${hnShort(parseD(q.check_out))} · ${q.nights} noche${q.nights === 1 ? '' : 's'}` : 'precio por noche'}</small></div>
         <span class="m">${fmt(q.total)}</span></li>`;
-    }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>`;
+    }).join('')}</ul>` : '<p class="hint">Todavía no hay cotizaciones.</p>'}</section>
+    ${invs.length ? `<h2>Facturas archivadas</h2><section class="panel"><ul class="list">${invs.map((v) => `<li class="tap" data-iv="${v.id}"><div class="d"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b>
+      <small>${ddmmyy(v.period_from)} al ${ddmmyy(v.period_to)} · ${v.lines.length} línea${v.lines.length === 1 ? '' : 's'} · archivada ${hnShort(v.created_at)}</small></div><span class="m">${fmt(v.total)}</span></li>`).join('')}</ul></section>` : ''}`;
+  app.querySelectorAll('[data-iv]').forEach((li) => { li.onclick = () => invoiceActions(h, invs.find((v) => v.id === +li.dataset.iv)); });
   $('newq').onclick = () => quoteSheet(h);
-  $('invd').onclick = () => invoiceDraftsSheet(h);
+  $('invd').onclick = () => invoiceDraftsSheet(h).catch((e) => toast(e.message));
   if ($('qacc')) $('qacc').onclick = () => accountsSheet(h);
   if ($('qacc2')) $('qacc2').onclick = () => accountsSheet(h);
   app.querySelectorAll('[data-q]').forEach((li) => { li.onclick = () => quoteActions(h, list.find((q) => q.id === +li.dataset.q)); });
@@ -1532,62 +1535,76 @@ const FISCAL = {
   prado: { cai: '521C95-DD0CE0-EB0EE0-63BE03-09092D-31', prefix: '001-001-01-00', from: 2551, to: 3150, issued: '18/05/2026', limit: '18/05/2027' },
 };
 const ddmm = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
-function pendingInvoices(list) {
-  const groups = new Map();
-  for (const s of list) {
-    if (!(s.balance > 0)) continue;
-    const parts = String(s.concept || '').split(' · ');
-    const guest = (parts[1] || '').replace(/ \(por hora.*$/, '').trim();
-    const key = s.company || guest || 'Cliente';
-    if (!groups.has(key)) groups.set(key, { client: key, company: !!s.company, lines: [], guests: new Set() });
-    const g = groups.get(key);
-    if (guest) g.guests.add(guest);
-    const n = s.kind === 'hora' ? 1 : (s.nights_left || s.nights || 1);
-    const partial = s.paid_amount > 0;
-    const last = s.nights > 1 ? addDays(s.local_date, s.nights - 1) : null;
-    const what = s.kind === 'hora' ? 'Habitación por hora' : `Habitación ${s.room_type || ''}`.trim();
-    g.lines.push({
-      qty: n, price: Math.round(s.balance / n * 100) / 100, total: s.balance, date: s.local_date,
-      desc: `${what} · Hab. ${s.room} · ${last ? `${ddmm(s.local_date)} al ${ddmm(last)}` : ddmm(s.local_date)}${s.company && guest ? ` · ${guest}` : ''}${partial ? ' (saldo)' : ''}`,
-    });
-  }
-  return [...groups.values()].map((g) => ({ ...g, guests: [...g.guests], total: Math.round(g.lines.reduce((a, l) => a + l.total, 0) * 100) / 100 }))
-    .sort((a, b) => b.company - a.company || a.client.localeCompare(b.client));
+const ddmmyy = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+// Convierte una factura (del servidor) en filas del talonario: noches seguidas de la misma persona en una sola fila.
+function invoiceRows(v) {
+  return v.lines.map((l) => {
+    const who = v.is_company ? ` · ${l.guest}` : '';
+    const hab = `Hab. ${l.rooms.join(', ')}`;
+    if (l.kind === 'hora') return { qty: 1, price: l.price, total: l.total, desc: `Habitación por hora · ${hab}${who} · ${ddmm(l.from)}` };
+    const tipo = l.room_type ? ` ${l.room_type}` : '';
+    return { qty: l.nights, price: l.price, total: l.total,
+      desc: `Hab.${tipo} ${l.rooms.join(', ')}${who} · del ${ddmm(l.from)} al ${ddmm(l.to)} · ${l.nights} noche${l.nights === 1 ? '' : 's'}${l.balance < l.total - 0.009 ? ' (saldo ' + fmt(l.balance) + ')' : ''}` };
+  });
 }
-async function invoiceDraftsSheet(h) {
-  const list = await api('GET', `/api/hotels/${h.id}/pending`);
-  const invs = pendingInvoices(list);
+const invForPdf = (v) => ({ no: v.number ?? v.no, client: v.client, date: v.date || hnDate(v.created_at || Date.now()), total: v.total, lines: invoiceRows(v) });
+async function shareInvoices(h, arr, name) {
   const fis = FISCAL[h.id] || FISCAL.prado;
+  const pages = []; for (const v of arr) pages.push(await invoiceCanvas(h, invForPdf(v), fis));
+  await sharePdf(await canvasToPdf(pages), name, 'Facturas');
+}
+async function invoiceDraftsSheet(h, period) {
   const today = hnDate();
+  // Los primeros días del mes se factura el mes anterior completo.
+  const monthStart = +today.slice(8, 10) <= 5 ? addDays(today.slice(0, 8) + '01', -1).slice(0, 8) + '01' : today.slice(0, 8) + '01';
+  const from = period?.from || monthStart, to = period?.to || today;
+  const d = await api('GET', `/api/hotels/${h.id}/invoices/draft?from=${from}&to=${to}`);
+  const invs = d.invoices;
+  const fis = FISCAL[h.id] || FISCAL.prado;
+  const firstDefault = d.next_number || +LS.get('ch-inv-first-' + h.id, 2669);
+  let first = firstDefault;
   const draw = () => {
-    const first = Math.max(1, Math.floor(+LS.get('ch-inv-first-' + h.id, 2669)));
-    invs.forEach((v, i) => { v.no = first + i; v.date = today; });
-    sheet(`<h3>Facturas pendientes (borrador)</h3>
-      <p class="hint">Una factura por cliente o empresa con todo lo que debe, en el formato del talonario. Es un borrador: el RTN queda en blanco y no sustituye la factura autorizada.</p>
+    invs.forEach((v, i) => { v.number = first + i; v.date = today; });
+    sheet(`<h3>Facturas de crédito</h3>
+      <p class="hint">Una factura por empresa (o por cliente sin empresa) con todo lo que se dejó a crédito en el periodo. Las noches seguidas de la misma persona salen en una sola línea: del día X al día Y, cuántas noches, precio y total.</p>
+      <div class="row"><label>Desde<input type="date" id="inv-from" value="${from}"></label><label>Hasta<input type="date" id="inv-to" value="${to}"></label></div>
       <label>Primer número de factura<input type="number" id="inv-first" inputmode="numeric" value="${first}"></label>
-      ${invs.length ? `<ul class="list">${invs.map((v, i) => `<li><div class="d"><b>N.º ${String(v.no).padStart(6, '0')} · ${esc(v.client)}</b>
-        <small>${v.lines.length} cargo${v.lines.length === 1 ? '' : 's'}${v.company && v.guests.length ? ' · ' + esc(v.guests.join(', ')) : ''}</small></div>
-        <span class="m">${fmt(v.total)}</span><button class="mini primary" data-inv="${i}">PDF</button></li>`).join('')}</ul>
-        <p class="hint">Total pendiente: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
-        <button class="btn" id="all">${icon('doc')} Todas en un PDF</button>` : '<p class="hint">No hay cuentas pendientes por cobrar.</p>'}
-      ${invs.some((v) => v.no < fis.from || v.no > fis.to) ? `<div class="banner">Algún número queda fuera del rango autorizado (${fis.from}–${fis.to}).</div>` : ''}
+      ${invs.length ? invs.map((v, i) => `<section class="panel"><div class="sec-head"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(v.client)}</b><span class="m"><b>${fmt(v.total)}</b></span></div>
+        <small class="hint">${ddmmyy(v.from)} al ${ddmmyy(v.to)}${v.balance < v.total - 0.009 ? ` · ya abonado ${fmt(v.total - v.balance)}` : ''}</small>
+        <ul class="list">${invoiceRows(v).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${r.qty} × ${fmt(r.price)} = <b>${fmt(r.total)}</b></span></li>`).join('')}</ul>
+        <button class="mini primary" data-inv="${i}">Ver PDF</button></section>`).join('')
+        + `<p class="hint">${invs.length} factura${invs.length === 1 ? '' : 's'} · Total a crédito: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
+        <button class="btn" id="save">${icon('doc')} Archivar todas y sacar el PDF</button>` : '<p class="hint">No hay nada a crédito en ese periodo.</p>'}
+      ${invs.some((v) => v.number < fis.from || v.number > fis.to) ? `<div class="banner">Algún número queda fuera del rango autorizado (${fis.from}–${fis.to}).</div>` : ''}
       <div class="err" id="err"></div>
       <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
       $('c').onclick = closeSheet;
-      $('inv-first').onchange = () => { LS.set('ch-inv-first-' + h.id, Math.floor(+$('inv-first').value) || 2669); draw(); };
-      const go = async (btn, arr) => {
-        btn.disabled = true;
-        try {
-          const pages = []; for (const v of arr) pages.push(await invoiceCanvas(h, v, fis));
-          await sharePdf(await canvasToPdf(pages), arr.length === 1 ? `Factura-borrador-${String(arr[0].no).padStart(6, '0')}-${arr[0].client.replace(/[^\p{L}\p{N}]+/gu, '-')}.pdf` : `Facturas-pendientes-${today}.pdf`, 'Facturas pendientes');
-        } catch (er) { $('err').textContent = er.message; }
-        btn.disabled = false;
-      };
-      $('sheetHost').querySelectorAll('[data-inv]').forEach((b) => { b.onclick = () => go(b, [invs[+b.dataset.inv]]); });
-      if ($('all')) $('all').onclick = (e) => go(e.target, invs);
+      $('inv-first').onchange = () => { first = Math.floor(+$('inv-first').value) || firstDefault; LS.set('ch-inv-first-' + h.id, first); draw(); };
+      const rep = () => { const f = $('inv-from').value, t = $('inv-to').value; if (f && t) { invoiceDraftsSheet(h, { from: f, to: t }).catch((e) => toast(e.message)); } };
+      $('inv-from').onchange = rep; $('inv-to').onchange = rep;
+      $('sheetHost').querySelectorAll('[data-inv]').forEach((b) => {
+        b.onclick = async () => { b.disabled = true; try { const v = invs[+b.dataset.inv]; await shareInvoices(h, [v], `Factura-${String(v.number).padStart(6, '0')}-${v.client.replace(/[^\p{L}\p{N}]+/gu, '-')}.pdf`); } catch (er) { $('err').textContent = er.message; } b.disabled = false; };
+      });
+      if ($('save')) $('save').onclick = (e) => act(e.target, async () => {
+        await api('POST', `/api/hotels/${h.id}/invoices`, { invoices: invs.map((v) => ({ number: v.number, client: v.client, is_company: v.is_company, from: v.from, to: v.to, lines: v.lines })) });
+        LS.set('ch-inv-first-' + h.id, first + invs.length);
+        shareInvoices(h, invs, `Facturas-${from}-al-${to}.pdf`).catch(() => {});
+      }, 'Facturas archivadas');
     });
   };
   draw();
+}
+function invoiceActions(h, v) {
+  sheet(`<h3>Factura N.º ${String(v.number).padStart(6, '0')}</h3><p><b>${esc(v.client)}</b></p>
+    <p class="hint">${ddmmyy(v.period_from)} al ${ddmmyy(v.period_to)} · ${fmt(v.total)} · archivada ${hnShort(v.created_at)}${v.created_by_name ? ' por ' + esc(v.created_by_name) : ''}</p>
+    <ul class="list">${invoiceRows(v).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${fmt(r.total)}</span></li>`).join('')}</ul>
+    <button class="btn" id="pdf">${icon('doc')} Ver o compartir PDF</button>
+    ${me.user.is_owner ? '<button class="btn ghost" id="del">Borrar del archivo</button>' : ''}
+    <div class="err" id="err"></div><div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('pdf').onclick = async (e) => { e.target.disabled = true; try { await shareInvoices(h, [{ ...v, date: hnDate(v.created_at) }], `Factura-${String(v.number).padStart(6, '0')}.pdf`); } catch (er) { $('err').textContent = er.message; } e.target.disabled = false; };
+    if ($('del')) $('del').onclick = (e) => act(e.target, () => api('DELETE', `/api/invoices/${v.id}`), 'Factura borrada del archivo');
+  });
 }
 async function invoiceCanvas(h, v, fis) {
   const info = quoteInfo(h);

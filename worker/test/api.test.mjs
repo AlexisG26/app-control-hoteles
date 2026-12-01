@@ -867,6 +867,38 @@ test('cotizaciones: gerencia guarda las cuentas para transferir', async () => {
   assert.equal((await api('POST', '/api/hotels/prado/quote-accounts', { token: conta, body: { accounts: [] } })).status, 403);
 });
 
+test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {
+  const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id LIMIT 1").first();
+  const ins = async (guest, company, date, nights, amount) => {
+    const ts = localToUtc(env, date, '14:00');
+    const st = await env.DB.prepare(`INSERT INTO stays (hotel_id, room_id, guest, kind, check_in_at, due_out_at, nights, hours, rate, room_type, company, checked_out_at, checkout_mode)
+      VALUES ('prado', ?, ?, 'noche', ?, ?, ?, 0, ?, 'Sencilla', ?, ?, 'historico')`).bind(room.id, guest, ts, ts + nights * 86400000, nights, amount / nights, company, ts + nights * 86400000).run();
+    await env.DB.prepare(`INSERT INTO sales (hotel_id, local_date, ts, concept, room, stay_id, kind, nights, hours, amount, pay, room_type, company)
+      VALUES ('prado', ?, ?, ?, ?, ?, 'hospedaje', ?, 0, ?, 'Pendiente', 'Sencilla', ?)`).bind(date, ts, `Hab. ${room.number} · ${guest}`, room.number, st.meta.last_row_id, nights, amount, company).run();
+  };
+  await ins('Fanny Prueba', 'Empresa Prueba', '2025-03-01', 1, 1400);
+  await ins('fanny prueba', 'Empresa Prueba', '2025-03-02', 2, 2800);
+  await ins('Fanny Prueba', 'Empresa Prueba', '2025-03-06', 1, 1400);
+  await ins('Otro Huésped', 'Empresa Prueba', '2025-03-02', 1, 1400);
+  const d = await api('GET', '/api/hotels/prado/invoices/draft?from=2025-03-01&to=2025-03-31', { token: conta });
+  assert.equal(d.status, 200, JSON.stringify(d.data));
+  const inv = d.data.invoices.find((v) => v.client === 'Empresa Prueba');
+  assert.ok(inv && inv.is_company);
+  const fanny = inv.lines.filter((l) => /fanny/i.test(l.guest));
+  assert.equal(fanny.length, 2);
+  assert.deepEqual([fanny[0].from, fanny[0].to, fanny[0].nights, fanny[0].price, fanny[0].total], ['2025-03-01', '2025-03-04', 3, 1400, 4200]);
+  assert.equal(inv.total, 7000);
+  const save = await api('POST', '/api/hotels/prado/invoices', { token: conta, body: { invoices: [{ number: 2669, client: inv.client, is_company: true, from: inv.from, to: inv.to, lines: inv.lines }] } });
+  assert.equal(save.status, 200, JSON.stringify(save.data));
+  assert.equal((await api('POST', '/api/hotels/prado/invoices', { token: conta, body: { invoices: [{ number: 2669, client: 'X', from: inv.from, to: inv.to, lines: inv.lines }] } })).status, 400);
+  const list = await api('GET', '/api/hotels/prado/invoices', { token: conta });
+  assert.equal(list.data[0].number, 2669); assert.equal(list.data[0].total, 7000);
+  assert.equal((await api('GET', '/api/hotels/prado/invoices/draft', { token: conta })).data.next_number, 2670);
+  assert.equal((await api('GET', '/api/hotels/prado/invoices', { token: recep })).status, 403);
+  assert.equal((await api('DELETE', `/api/invoices/${list.data[0].id}`, { token: conta })).status, 403);
+  assert.equal((await api('DELETE', `/api/invoices/${list.data[0].id}`, { token: owner })).status, 200);
+});
+
 test('desactivar un usuario cierra sus sesiones', async () => {
   const u = (await api('GET', '/api/users', { token: owner })).data.find((x) => x.email === 'rec@example.com');
   await api('PATCH', `/api/users/${u.id}`, { token: owner, body: { active: false } });
