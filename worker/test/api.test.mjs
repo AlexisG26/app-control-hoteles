@@ -798,6 +798,23 @@ test('comisiones: quien registra la reserva gana su comisión; solo gerencia y c
   const rep2 = await api('GET', `/api/commissions?month=${month}&hotel=prado`, { token: conta });
   assert.equal(rep2.data.people.find((x) => x.user_id === recId).paid.amount, 600);
   assert.equal(rep2.data.to_pay, 0);
+  // Cuenta: deuda anterior + lo ganado − pagos; los pagos cubren primero lo más viejo
+  assert.equal((await api('POST', '/api/commissions/movements', { token: recep, body: { hotel_id: 'prado', user_id: recId, kind: 'pago', amount: 100 } })).status, 403);
+  assert.equal((await api('POST', '/api/commissions/movements', { token: owner, body: { hotel_id: 'prado', user_id: recId, kind: 'deuda', amount: 4000 } })).status, 400);
+  const debt = await api('POST', '/api/commissions/movements', { token: owner, body: { hotel_id: 'prado', user_id: recId, kind: 'deuda', amount: 4000, month: '2020-10', note: 'Octubre' } });
+  assert.equal(debt.status, 200, JSON.stringify(debt.data));
+  const pay = await api('POST', '/api/commissions/movements', { token: owner, body: { hotel_id: 'prado', user_id: recId, kind: 'pago', amount: 1500, method: 'Transferencia', note: 'Abono' } });
+  assert.equal(pay.status, 200);
+  const acc = await api('GET', '/api/commissions/account?hotel=prado', { token: conta });
+  const me1 = acc.data.people.find((x) => x.user_id === recId);
+  assert.equal(me1.owed, 4600); assert.equal(me1.paid, 2100); assert.equal(me1.balance, 2500);
+  assert.equal(me1.months[0].month, '2020-10'); assert.equal(me1.months[0].pending, 2500);
+  const mv = me1.movements.find((m) => m.id === pay.data.id);
+  assert.deepEqual(mv.covers, [{ month: '2020-10', amount: 1500 }]);
+  assert.equal((await api('POST', `/api/commissions/movements/${pay.data.id}/void`, { token: conta })).status, 403);
+  assert.equal((await api('POST', `/api/commissions/movements/${pay.data.id}/void`, { token: owner })).status, 200);
+  assert.equal((await api('GET', '/api/commissions/account?hotel=prado', { token: owner })).data.people.find((x) => x.user_id === recId).balance, 4000);
+  assert.equal((await api('GET', '/api/commissions/account?hotel=prado', { token: recep })).status, 403);
   // Recepción no ve la comisión en las habitaciones
   const rooms = await api('GET', '/api/hotels/prado/rooms', { token: recep });
   assert.ok(!JSON.stringify(rooms.data).includes('commission'));

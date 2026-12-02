@@ -11,7 +11,7 @@ import {
 import { runScheduled } from './cron.js';
 import { listHistory, historyDetail } from './history.js';
 import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from './guests.js';
-import { commissionReport, setCommissionRule, setCommissionPaid } from './commissions.js';
+import { commissionReport, setCommissionRule, setCommissionPaid, commissionAccount, addCommissionMovement, voidCommissionMovement } from './commissions.js';
 import { uploadStayDoc, listStayDocs, getDoc } from './docs.js';
 import { listQuotes, createQuote, setQuoteStatus, setQuoteAccounts } from './quotes.js';
 import { draftInvoices, listInvoices, saveInvoices, deleteInvoice } from './invoices.js';
@@ -187,6 +187,9 @@ on('GET', '/api/hotels/:hotel/guests', async ({ env, user, p, url }) => json(awa
 on('GET', '/api/commissions', async ({ env, user, url }) => json(await commissionReport(env, user, url.searchParams)));
 on('POST', '/api/commissions/rules', async ({ req, env, user }) => json(await setCommissionRule(env, user, await body(req))));
 on('POST', '/api/commissions/paid', async ({ req, env, user }) => json(await setCommissionPaid(env, user, await body(req))));
+on('GET', '/api/commissions/account', async ({ env, user, url }) => json(await commissionAccount(env, user, url.searchParams)));
+on('POST', '/api/commissions/movements', async ({ req, env, user }) => json(await addCommissionMovement(env, user, await body(req))));
+on('POST', '/api/commissions/movements/:id/void', async ({ env, user, p }) => json(await voidCommissionMovement(env, user, p.id)));
 
 // ---------- Cédula y firma del huésped ----------
 on('POST', '/api/stays/:id/docs', async ({ req, env, user, p }) => json(await uploadStayDoc(env, user, p.id, await req.formData())));

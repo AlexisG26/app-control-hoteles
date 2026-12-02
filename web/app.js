@@ -2278,9 +2278,117 @@ function bindCommissionCards(d, reload) {
     b.onclick = (e) => { const p = d.people[+b.dataset.cundo]; act(e.target, () => api('POST', '/api/commissions/paid', { hotel_id: p.hotel_id, user_id: p.user_id, month: d.month, paid: false }).then(reload), 'Pago deshecho'); };
   });
 }
+// ---- Cuenta de comisiones: deudas anteriores, pagos documentados y saldo por persona ----
+const monthCap = (m) => monthName(m).replace(/^./, (c) => c.toUpperCase());
+function accountCards(acc) {
+  if (!acc.people.length) return '<p class="hint">Nadie tiene comisiones todavía.</p>';
+  return `<ul class="list comm">${acc.people.map((p, i) => `<li><div class="d"><b>${esc(p.name)}</b> ${p.balance > 0.009 ? `<span class="tag t-warn">Debes ${fmt(p.balance)}</span>` : '<span class="tag t-ok">Al día</span>'}
+    <small>${esc(p.hotel_name)} · ganado ${fmt(p.owed)} · pagado ${fmt(p.paid)}</small>
+    ${p.months.length ? `<ul class="list mini">${p.months.map((m) => `<li><div class="d">${monthCap(m.month)}<small>${m.earned ? `${m.reservations} cobro${m.reservations === 1 ? '' : 's'} con comisión ${fmt(m.earned)}` : ''}${m.earned && m.debt ? ' · ' : ''}${m.debt ? `deuda anterior ${fmt(m.debt)}` : ''} · pagado ${fmt(m.paid)}</small></div>
+      <span class="m">${m.pending > 0.009 ? `<b>${fmt(m.pending)}</b>` : '<span class="tag t-ok">Pagado</span>'}</span></li>`).join('')}</ul>` : ''}
+    ${p.movements.length ? `<details><summary>Pagos y deudas registradas (${p.movements.length})</summary><ul class="list mini">${p.movements.map((mv) => `<li><div class="d">${mv.kind === 'pago' ? `Pago · ${hnShort(parseD(mv.date))}${mv.method ? ' · ' + esc(mv.method) : ''}` : `Deuda anterior · ${monthCap(mv.month)}`}
+      <small>${mv.note ? esc(mv.note) : ''}${mv.kind === 'pago' && mv.covers?.length ? `${mv.note ? ' · ' : ''}cubre ${mv.covers.map((c) => monthName(c.month)).join(', ')}` : ''}${mv.created_by_name ? ` · registró ${esc(mv.created_by_name)}` : ''}</small>
+      <span class="row">${mv.kind === 'pago' ? `<button class="mini" data-crec="${i}|${mv.id}">Constancia PDF</button>` : ''}${me.user.is_owner ? `<button class="mini" data-cvoid="${mv.id}">Anular</button>` : ''}</span></div>
+      <span class="m">${mv.kind === 'pago' ? '−' : '+'}${fmt(mv.amount)}</span></li>`).join('')}</ul></details>` : ''}
+    <div class="row" style="margin-top:6px"><button class="btn small" data-cpaym="${i}">Registrar pago</button><button class="btn ghost small" data-cdebt="${i}">Agregar deuda anterior</button></div></div>
+    <span class="m"><b>${fmt(Math.max(0, p.balance))}</b></span></li>`).join('')}</ul>`;
+}
+function bindAccountCards(acc, reload) {
+  app.querySelectorAll('[data-cpaym]').forEach((b) => { b.onclick = () => commissionPaySheet(acc.people[+b.dataset.cpaym], reload); });
+  app.querySelectorAll('[data-cdebt]').forEach((b) => { b.onclick = () => commissionDebtSheet(acc.people[+b.dataset.cdebt], reload); });
+  app.querySelectorAll('[data-crec]').forEach((b) => {
+    b.onclick = async () => { const [i, id] = b.dataset.crec.split('|'); const p = acc.people[+i]; b.disabled = true; try { await commissionReceipt(p, p.movements.find((m) => m.id === +id)); } catch (e) { toast(e.message); } b.disabled = false; };
+  });
+  app.querySelectorAll('[data-cvoid]').forEach((b) => {
+    b.onclick = (e) => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = '¿Seguro? Toca otra vez'; return; } act(e.target, () => api('POST', `/api/commissions/movements/${b.dataset.cvoid}/void`).then(reload), 'Movimiento anulado'); };
+  });
+}
+function commissionPaySheet(p, reload) {
+  const pend = p.months.filter((m) => m.pending > 0.009);
+  sheet(`<h3>Registrar pago a ${esc(p.name)}</h3>
+    <p class="hint">${esc(p.hotel_name)} · saldo pendiente <b>${fmt(Math.max(0, p.balance))}</b></p>
+    <label>Monto pagado (L)<input id="cp-a" type="number" min="1" step="any" inputmode="decimal" value="${Math.max(0, p.balance) || ''}"></label>
+    <div class="row"><label>Fecha del pago<input id="cp-d" type="date" value="${hnDate()}" max="${hnDate()}"></label>
+      <label>Forma de pago<select id="cp-m">${['Efectivo', 'Transferencia', 'Cheque', 'Otro'].map((x) => `<option>${x}</option>`).join('')}</select></label></div>
+    <label>Se aplica a<select id="cp-mo"><option value="">Los meses más viejos primero</option>${pend.map((m) => `<option value="${m.month}">${monthCap(m.month)} (pendiente ${fmt(m.pending)})</option>`).join('')}</select></label>
+    <label>Nota (opcional)<input id="cp-n" maxlength="300" placeholder="Ej. N.º de transferencia, recibo firmado…"></label>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar pago</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = async (e) => {
+      const amount = +$('cp-a').value;
+      if (!(amount > 0)) { $('err').textContent = 'Escribe el monto.'; return; }
+      e.target.disabled = true;
+      try {
+        const r = await api('POST', '/api/commissions/movements', { hotel_id: p.hotel_id, user_id: p.user_id, kind: 'pago', amount, date: $('cp-d').value, method: $('cp-m').value, month: $('cp-mo').value || null, note: $('cp-n').value.trim() });
+        toast('Pago registrado');
+        await reload();
+        const acc = await api('GET', '/api/commissions/account');
+        const np = acc.people.find((x) => x.hotel_id === p.hotel_id && x.user_id === p.user_id);
+        const mv = np?.movements.find((m) => m.id === r.id);
+        if (np && mv) sheet(`<h3>Pago guardado</h3><p>${fmt(mv.amount)} a <b>${esc(np.name)}</b>. Saldo que queda: <b>${fmt(Math.max(0, np.balance))}</b>.</p>
+          <p class="hint">Saca la constancia para que la firme y quede documentado.</p><div class="err" id="err"></div>
+          <div class="row"><button class="btn ghost" id="c">Listo</button><button class="btn" id="pdf">Constancia PDF</button></div>`, () => {
+          $('c').onclick = closeSheet;
+          $('pdf').onclick = async (ev) => { ev.target.disabled = true; try { await commissionReceipt(np, mv); } catch (er) { $('err').textContent = er.message; } ev.target.disabled = false; };
+        });
+      } catch (er) { $('err').textContent = er.message; e.target.disabled = false; }
+    };
+  });
+}
+function commissionDebtSheet(p, reload) {
+  const prev = shiftMonth(hnDate().slice(0, 7), -1);
+  sheet(`<h3>Deuda anterior de ${esc(p.name)}</h3>
+    <p class="hint">Para comisiones que debes de meses en que no se usaba la app (o que no quedaron registradas). Se suma a su saldo.</p>
+    <div class="row"><label>Mes<input id="cd-m" type="month" value="${prev}" max="${hnDate().slice(0, 7)}"></label>
+      <label>Monto (L)<input id="cd-a" type="number" min="1" step="any" inputmode="decimal"></label></div>
+    <label>Nota (opcional)<input id="cd-n" maxlength="300" placeholder="Ej. Comisiones de octubre según libreta"></label>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Agregar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = (e) => {
+      const amount = +$('cd-a').value, month = $('cd-m').value;
+      if (!/^\d{4}-\d{2}$/.test(month)) { $('err').textContent = 'Elige el mes.'; return; }
+      if (!(amount > 0)) { $('err').textContent = 'Escribe el monto.'; return; }
+      act(e.target, () => api('POST', '/api/commissions/movements', { hotel_id: p.hotel_id, user_id: p.user_id, kind: 'deuda', amount, month, note: $('cd-n').value.trim() }).then(reload), 'Deuda agregada');
+    };
+  });
+}
+// Constancia de pago de comisiones (para firmar): una página carta en PDF
+async function commissionReceipt(p, mv) {
+  const DPI = 200, MM = DPI / 25.4, W = Math.round(8.5 * DPI), H = Math.round(11 * DPI);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const F = 'Helvetica, Arial, sans-serif', INK = '#1c1a18', MUT = '#5f5a52';
+  const x = (mm) => mm * MM, pt = (v) => v * DPI / 72;
+  const text = (t, xm, ym, { size = 11, w = 400, color = INK, align = 'left' } = {}) => { g.font = `${w} ${pt(size)}px ${F}`; g.fillStyle = color; g.textAlign = align; g.fillText(String(t ?? ''), x(xm), x(ym)); };
+  const wrap = (t, xm, ym, wm, { size = 11.5, lh = 6.4 } = {}) => {
+    g.font = `400 ${pt(size)}px ${F}`; let line = '', y = ym;
+    for (const w of String(t).split(' ')) { const tt = line ? line + ' ' + w : w; if (g.measureText(tt).width > x(wm) && line) { text(line, xm, y, { size }); line = w; y += lh; } else line = tt; }
+    if (line) text(line, xm, y, { size }); return y + lh;
+  };
+  const L = 25, R = 215.9 - 25;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  text(p.hotel_name.toUpperCase(), 215.9 / 2, 32, { size: 18, w: 700, align: 'center' });
+  text('CONSTANCIA DE PAGO DE COMISIONES', 215.9 / 2, 42, { size: 13, w: 700, align: 'center', color: MUT });
+  g.fillStyle = INK; g.fillRect(x(L), x(47), x(R - L), x(0.4));
+  const covers = (mv.covers || []).map((cv) => `${monthName(cv.month)} (${fmt(cv.amount)})`).join(', ');
+  const letras = numeroEnLetras(mv.amount).replace(/^./, (m) => m.toUpperCase()) + ' lempiras' + (Number.isInteger(mv.amount) ? ' exactos' : '');
+  let y = 62;
+  y = wrap(`Yo, ${p.name}, hago constar que recibí de ${me.user.name} la cantidad de ${fmt(mv.amount)} (${letras}), en concepto de pago de comisiones por reservas registradas en ${p.hotel_name}${covers ? `, correspondientes a: ${covers}` : ''}.`, L, y, R - L);
+  y += 6;
+  const rows = [['Fecha del pago', longDate(mv.date)], ['Forma de pago', mv.method || 'Efectivo'], ['Monto', fmt(mv.amount)],
+    ['Meses que cubre', covers || '—'], ['Saldo pendiente a la fecha de esta constancia', fmt(Math.max(0, p.balance))], ['Nota', mv.note || '—'], ['N.º de registro', String(mv.id).padStart(5, '0')]];
+  for (const [k, v] of rows) { text(k, L, y, { size: 10, w: 700, color: MUT }); y = wrap(v, L + 72, y, R - L - 72, { size: 11 }); y += 1.5; }
+  y = Math.max(y + 30, 200);
+  const sig = (cx, who, role) => { g.fillStyle = INK; g.fillRect(x(cx - 35), x(y), x(70), x(0.3)); text(who, cx, y + 6, { size: 10.5, w: 700, align: 'center' }); text(role, cx, y + 11, { size: 9.5, color: MUT, align: 'center' }); };
+  sig(L + 40, p.name, 'Recibí conforme'); sig(R - 40, me.user.name, 'Entregué');
+  text(`Generado el ${hnShort(Date.now())} desde Control de Hoteles. Saldo calculado con lo registrado en la app hasta esta fecha.`, 215.9 / 2, 279.4 - 12, { size: 8, color: MUT, align: 'center' });
+  await sharePdf(await canvasToPdf(c), `Constancia-comision-${p.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-${mv.date}.pdf`, 'Constancia de pago');
+}
 async function viewComisiones() {
   const month = LS.get('ch-comm-month', hnDate().slice(0, 7));
-  const [d, users] = await Promise.all([api('GET', '/api/commissions?month=' + month), api('GET', '/api/users')]);
+  const [d, users, acc] = await Promise.all([api('GET', '/api/commissions?month=' + month), api('GET', '/api/users'), api('GET', '/api/commissions/account')]);
   const cur = hnDate().slice(0, 7);
   app.innerHTML = header({ global: true, view: '#/finanzas', title: 'Gerencia' }) + `
     <a class="btn ghost small" href="#/finanzas">← Finanzas</a>
@@ -2291,7 +2399,11 @@ async function viewComisiones() {
       <div><span>Por pagar</span><b>${fmt(d.to_pay)}</b></div>
       <div><span>Reservas</span><b>${d.people.reduce((a, p) => a + p.count, 0)}</b></div>
     </div><p class="hint">Gana comisión quien registra en la app cada reserva y cada extensión, por cada noche. Las canceladas o anuladas no cuentan. Solo gerencia y contabilidad ven esto.</p></section>
-    <section class="panel"><h2>A pagar por persona</h2>${d.people.length ? commissionCards(d, true) : '<p class="hint">Nadie tiene comisión configurada.</p>'}</section>
+    <section class="panel"><h2>Saldo por persona (todos los meses)</h2>
+      <div class="kpis"><div><span>Total que debes</span><b>${fmt(acc.total_balance)}</b></div></div>
+      <p class="hint">Lo ganado en la app más las deudas de meses anteriores, menos los pagos registrados. Cada pago queda guardado con fecha, forma de pago y nota, y puedes sacar su constancia para firmar.</p>
+      ${accountCards(acc)}</section>
+    <section class="panel"><h2>Detalle de ${monthName(month)}</h2>${d.people.length ? commissionCards(d, true) : '<p class="hint">Nadie tiene comisión configurada.</p>'}</section>
     <section class="panel"><h2>Quién gana comisión</h2>
       <ul class="list">${d.rules.map((r) => `<li><div class="d">${esc(r.name)}<small>${esc(r.hotel_name)} · por noche, en cada reserva o extensión que registra</small></div>
         <span class="acts"><input type="number" min="0" step="any" inputmode="decimal" value="${r.amount}" data-ramt="${r.hotel_id}|${r.user_id}" style="width:90px"><button class="mini" data-rsave="${r.hotel_id}|${r.user_id}">Guardar</button><button class="mini" data-rdel="${r.hotel_id}|${r.user_id}">Quitar</button></span></li>`).join('') || '<li><div class="d">Nadie todavía</div></li>'}</ul>
@@ -2311,6 +2423,7 @@ async function viewComisiones() {
   $('mprev').onclick = () => go2(shiftMonth(month, -1));
   $('mnext').onclick = () => go2(shiftMonth(month, 1));
   bindCommissionCards(d, viewComisiones);
+  bindAccountCards(acc, viewComisiones);
   const rule = (hid, uid, amount, msg) => api('POST', '/api/commissions/rules', { hotel_id: hid, user_id: +uid, amount }).then(() => { toast(msg); viewComisiones(); }).catch((e) => { $('err').textContent = e.message; });
   app.querySelectorAll('[data-rsave]').forEach((b) => { b.onclick = () => { const [hid, uid] = b.dataset.rsave.split('|'); rule(hid, uid, +app.querySelector(`[data-ramt="${b.dataset.rsave}"]`).value, 'Comisión guardada'); }; });
   app.querySelectorAll('[data-rdel]').forEach((b) => { b.onclick = () => { const [hid, uid] = b.dataset.rdel.split('|'); rule(hid, uid, 0, 'Comisión quitada'); }; });
