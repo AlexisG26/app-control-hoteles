@@ -175,7 +175,7 @@ export async function listRooms(env, user, hotelId) {
   const showGuest = can(user, hotelId, 'recepcion', 'contabilidad');
   const { results } = await env.DB.prepare(
     `SELECT r.id, r.number, r.status, r.updated_at,
-            s.id AS stay_id, s.guest, s.kind, s.check_in_at, s.due_out_at, s.nights, s.hours, s.rate, s.room_type, s.company,
+            s.id AS stay_id, s.guest, s.kind, s.check_in_at, s.due_out_at, s.nights, s.hours, s.rate, s.room_type, s.company, s.wa_sent_at, s.wa_reply,
             (SELECT COUNT(*) FROM issues i WHERE i.room_id = r.id AND i.status = 'abierta') AS open_issues,
             (SELECT c.started_at FROM cleanings c WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_started_at,
             (SELECT u.name FROM cleanings c JOIN users u ON u.id = c.started_by WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_by,
@@ -285,9 +285,13 @@ async function reopenableStay(env, stayId) {
   return { s, reopen: true };
 }
 
-export async function extendStay(env, user, stayId, b) {
+export async function extendStay(env, user, stayId, b, opts = {}) {
   const { s, reopen } = await reopenableStay(env, stayId);
-  requireRole(user, s.hotel_id, 'recepcion');
+  // Extensión automática (el huésped respondió por WhatsApp): sin usuario; el cobro queda a nombre
+  // de quien registró la reserva (así su comisión por la noche extra se conserva).
+  const auto = !!opts.auto;
+  if (auto) user = { id: s.created_by ?? null, memberships: [], is_owner: 0 };
+  else requireRole(user, s.hotel_id, 'recepcion');
   const hotel = await getHotel(env, s.hotel_id);
   const room = await getRoom(env, s.room_id);
   if (reopen) {
@@ -307,18 +311,18 @@ export async function extendStay(env, user, stayId, b) {
     concept = `Hab. ${room.number} · ${s.guest} (por hora, +${hours} h)`;
   } else {
     nights = posInt(b.nights, 120);
-    const typed = isCreditCompany(hotel, s.company) && !seesCompanyPrices(user, hotel.id) ? undefined : b.rate;
+    const typed = auto || (isCreditCompany(hotel, s.company) && !seesCompanyPrices(user, hotel.id)) ? undefined : b.rate;
     const rate = money(typed ?? s.rate ?? rateFor(hotel, s.room_type, s.company) ?? hotel.default_rate);
     amount = Math.round(nights * rate * 100) / 100;
     const base = Math.max(s.due_out_at, localToUtc(env, localDate(env), hotel.checkout_time));
     due = localToUtc(env, addDays(localDate(env, base), nights), hotel.checkout_time);
-    concept = `Hab. ${room.number} · ${s.guest}${s.company ? ` · ${s.company}` : ''} (extensión)`;
+    concept = `Hab. ${room.number} · ${s.guest}${s.company ? ` · ${s.company}` : ''} (extensión${auto ? ' por WhatsApp' : ''})`;
   }
   await env.DB.prepare('UPDATE stays SET due_out_at = ?, nights = nights + ?, hours = hours + ?, notified_due = 0 WHERE id = ?')
     .bind(due, nights, hours, s.id).run();
   await addSale(env, user, hotel, { concept, room: room.number, stay_id: s.id, kind: s.kind === 'hora' ? 'hora' : 'hospedaje', nights, hours, amount, room_type: s.room_type, company: s.company, ...p });
-  await audit(env, user, 'extension', 'stay', s.id, { nights, hours, amount });
-  return { ok: true, due_out_at: due };
+  await audit(env, auto ? null : user, 'extension', 'stay', s.id, { nights, hours, amount, ...(auto ? { origen: 'whatsapp' } : {}) });
+  return { ok: true, due_out_at: due, amount, room: room.number };
 }
 
 /** Salida (manual o automática). Pasa la habitación a "por limpiar" y avisa a limpieza. */
