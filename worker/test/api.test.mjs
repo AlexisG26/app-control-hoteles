@@ -11,9 +11,7 @@ import { localDate, localToUtc, addDays, b64u, enc } from '../src/util.js';
 const ORIGIN = 'https://dueno.github.io';
 const pushCalls = [];
 const realFetch = globalThis.fetch;
-const waCalls = [];
 globalThis.fetch = async (url, init) => {
-  if (String(url).startsWith('https://graph.facebook.com/')) { waCalls.push(JSON.parse(init.body)); return Response.json({ messages: [{ id: 'wamid.out' + waCalls.length }] }); }
   if (String(url).startsWith('https://push.example')) { pushCalls.push({ url, init }); return new Response(null, { status: 201 }); }
   if (String(url).startsWith('https://open.er-api.com/')) return Response.json({ result: 'success', rates: { HNL: 26 } });
   return realFetch(url, init);
@@ -65,8 +63,6 @@ const roomId = async (hotel, number) => (await env.DB.prepare('SELECT id FROM ro
 
 // Las pruebas del flujo de limpieza usan Prado; en producción Prado no lleva control de limpieza (se prueba aparte).
 await env.DB.prepare("UPDATE hotels SET cleaning = 1 WHERE id = 'prado'").run();
-// Las pruebas de extensión en ProKinto se escribieron con salida a las 11:00 (en producción es 11:15; se prueba con WhatsApp).
-await env.DB.prepare("UPDATE hotels SET checkout_time = '11:00' WHERE id = 'prokinto'").run();
 
 test('el dueño entra con código por correo', async () => {
   owner = await login('alexis@example.com');
@@ -635,8 +631,6 @@ test('hotel sin control de limpieza (Prado): al salir queda libre, sin aviso ni 
     await api('POST', `/api/stays/${r.data.stay_id}/checkout`, { token: recep });
   } finally {
     await env.DB.prepare("UPDATE hotels SET cleaning = 1 WHERE id = 'prado'").run();
-// Las pruebas de extensión en ProKinto se escribieron con salida a las 11:00 (en producción es 11:15; se prueba con WhatsApp).
-await env.DB.prepare("UPDATE hotels SET checkout_time = '11:00' WHERE id = 'prokinto'").run();
   }
 });
 
@@ -936,90 +930,4 @@ test('desactivar un usuario cierra sus sesiones', async () => {
   const u = (await api('GET', '/api/users', { token: owner })).data.find((x) => x.email === 'rec@example.com');
   await api('PATCH', `/api/users/${u.id}`, { token: owner, body: { active: false } });
   assert.equal((await api('GET', '/api/me', { token: recep })).status, 401);
-});
-
-test('WhatsApp ProKinto: mensaje a las 8:30 del día de salida; "sí" agrega una noche pendiente y "no" agradece', async () => {
-  Object.assign(env, { WHATSAPP_TOKEN: 'tok', WHATSAPP_PHONE_ID: '123', WHATSAPP_VERIFY_TOKEN: 'verifica', WHATSAPP_APP_SECRET: 'secreto' });
-  await env.DB.prepare("UPDATE hotels SET checkout_time = '11:15' WHERE id = 'prokinto'").run();
-  const today = localDate(env);
-  const salidaHoy = localToUtc(env, today, '11:15');
-  const entra = async (room, guest, phone) => {
-    const r = await api('POST', '/api/hotels/prokinto/checkin', { token: owner, body: { room_id: await roomId('prokinto', room), guest, phone, kind: 'noche', nights: 1, rate: 800, pay: 'Efectivo' } });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    await env.DB.prepare('UPDATE stays SET due_out_at = ? WHERE id = ?').bind(salidaHoy, r.data.stay_id).run();
-    return r.data.stay_id;
-  };
-  const s1 = await entra('501', 'Luis Martínez', '9999-8888');
-  const s2 = await entra('502', 'Karla Díaz', '+504 3333-4444');
-  await entra('509', 'Sin Teléfono');
-
-  // Antes de las 8:30 no se envía; a las 8:35 sí, una sola vez por huésped
-  assert.equal((await runScheduled(env, localToUtc(env, today, '08:10'))).wa_sent, 0);
-  waCalls.length = 0;
-  assert.equal((await runScheduled(env, localToUtc(env, today, '08:35'))).wa_sent, 2);
-  assert.equal((await runScheduled(env, localToUtc(env, today, '08:40'))).wa_sent, 0);
-  const t1 = waCalls.find((c) => c.to === '50499998888');
-  assert.equal(t1.type, 'template');
-  assert.deepEqual(t1.template.components[0].parameters.map((p) => p.text), ['Luis', 'ProKinto', '501']);
-  assert.equal(t1.template.components[1].parameters[0].payload, `QUEDA:${s1}`);
-  assert.ok(waCalls.some((c) => c.to === '50433334444'));
-
-  // Verificación del webhook por Meta
-  const v = await worker.fetch(new Request('https://api.test/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=verifica&hub.challenge=777'), env, ctx);
-  assert.equal(await v.text(), '777');
-  const vBad = await worker.fetch(new Request('https://api.test/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=otro&hub.challenge=1'), env, ctx);
-  assert.equal(vBad.status, 403);
-
-  const hook = async (msg, secret = 'secreto') => {
-    const raw = JSON.stringify({ entry: [{ changes: [{ value: { contacts: [{ profile: { name: 'X' } }], messages: [msg] } }] }] });
-    const key = await webcrypto.subtle.importKey('raw', enc(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const sig = Buffer.from(await webcrypto.subtle.sign('HMAC', key, enc(raw))).toString('hex');
-    return worker.fetch(new Request('https://api.test/api/whatsapp/webhook', { method: 'POST', headers: { 'x-hub-signature-256': 'sha256=' + sig, 'content-type': 'application/json' }, body: raw }), env, ctx);
-  };
-  // Firma falsa: se rechaza y no hace nada
-  assert.equal((await hook({ id: 'wamid.f', from: '50499998888', type: 'button', button: { payload: `QUEDA:${s1}`, text: 'Sí' } }, 'otro')).status, 401);
-
-  // "Sí, una noche más": se extiende a mañana 11:15 con cobro pendiente y se le confirma
-  waCalls.length = 0;
-  const yes = { id: 'wamid.in1', from: '50499998888', type: 'button', button: { payload: `QUEDA:${s1}`, text: 'Sí, una noche más' } };
-  assert.equal((await hook(yes)).status, 200);
-  let st = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(s1).first();
-  assert.equal(st.due_out_at, localToUtc(env, addDays(today, 1), '11:15'));
-  assert.equal(st.wa_reply, 'se_queda');
-  const sale = await env.DB.prepare("SELECT * FROM sales WHERE stay_id = ? AND concept LIKE '%por WhatsApp%'").bind(s1).first();
-  assert.equal(sale.pay, 'Pendiente');
-  assert.equal(sale.amount, 800);
-  assert.equal(waCalls.length, 1);
-  assert.match(waCalls[0].text.body, /Agregamos una noche más en la habitación 501/);
-  assert.match(waCalls[0].text.body, /11:00 a\. m\. \(a más tardar 11:15/);
-  const notes = (await api('GET', '/api/notifications', { token: owner })).data;
-  assert.ok(notes.some((n) => /501 se queda 1 noche más/.test(n.title)));
-  // Meta repite el mismo aviso: no se extiende dos veces
-  await hook(yes);
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM sales WHERE stay_id = ? AND concept LIKE '%por WhatsApp%'").bind(s1).first()).n, 1);
-  // Vuelve a tocar "Sí" (otro mensaje): ya está registrada, no se agrega otra noche
-  await hook({ ...yes, id: 'wamid.in1b' });
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM sales WHERE stay_id = ? AND concept LIKE '%por WhatsApp%'").bind(s1).first()).n, 1);
-
-  // "No" escrito a mano: se le agradece y se le recuerda la salida
-  waCalls.length = 0;
-  await hook({ id: 'wamid.in2', from: '50433334444', type: 'text', text: { body: 'No, gracias' } });
-  st = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(s2).first();
-  assert.equal(st.wa_reply, 'sale');
-  assert.equal(st.due_out_at, salidaHoy);
-  assert.match(waCalls[0].text.body, /Gracias por hospedarte en ProKinto, Karla/);
-  assert.match(waCalls[0].text.body, /11:00 a\. m\./);
-
-  // Un número que no es huésped: no se le responde automáticamente
-  waCalls.length = 0;
-  await hook({ id: 'wamid.in3', from: '50488887777', type: 'text', text: { body: '¿Precio por noche?' } });
-  assert.equal(waCalls.length, 0);
-
-  // Al día siguiente (sale mañana por la extensión) se le vuelve a escribir
-  waCalls.length = 0;
-  await runScheduled(env, localToUtc(env, addDays(today, 1), '08:35'));
-  assert.ok(waCalls.some((c) => c.to === '50499998888' && c.type === 'template'));
-  st = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(s1).first();
-  assert.equal(st.wa_reply, null);
-  for (const k of ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_ID', 'WHATSAPP_VERIFY_TOKEN', 'WHATSAPP_APP_SECRET']) delete env[k];
 });

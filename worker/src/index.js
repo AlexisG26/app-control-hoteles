@@ -17,7 +17,6 @@ import { listQuotes, createQuote, setQuoteStatus, setQuoteAccounts } from './quo
 import { draftInvoices, listInvoices, saveInvoices, deleteInvoice } from './invoices.js';
 import { handleMcp } from './mcp.js';
 import { notify } from './notify.js';
-import { verifyWebhook, handleWebhook, sendCheckoutTemplate, normPhone, waReady } from './whatsapp.js';
 
 function cors(req, env) {
   const origin = req.headers.get('origin') || '';
@@ -332,19 +331,6 @@ on('DELETE', '/api/tokens/:id', async ({ env, user, p }) => {
   return json({ ok: true });
 });
 
-// Prueba de WhatsApp (solo gerencia): manda la plantilla del día de salida a un número.
-on('POST', '/api/whatsapp/test', async ({ req, env, user }) => {
-  requireOwner(user);
-  if (!waReady(env)) throw bad('WhatsApp todavía no está configurado (faltan WHATSAPP_TOKEN y WHATSAPP_PHONE_ID).');
-  const b = await body(req);
-  const to = normPhone(b.phone);
-  if (!to) throw bad('Escribe un número de celular válido.');
-  const h = await getHotel(env, String(b.hotel_id || 'prokinto'));
-  const r = await sendCheckoutTemplate(env, { to, guest: user.name, hotelName: h.name, room: String(b.room || '501'), stayId: 0, hotelId: h.id });
-  if (!r.ok) throw bad('WhatsApp respondió: ' + r.error);
-  return json({ ok: true, id: r.id });
-});
-
 on('GET', '/api/health', async ({ env }) => json({ ok: true, date: localDate(env) }));
 
 
@@ -357,14 +343,6 @@ export default {
     // MCP: /mcp (token en Authorization) o /mcp/<token>
     const mcp = url.pathname.match(/^\/mcp(?:\/([\w-]+))?\/?$/);
     if (mcp) return handleMcp(req, env, mcp[1], await allHotels(env));
-
-    // WhatsApp: Meta verifica (GET) y envía mensajes (POST, firmado con el secreto de la app)
-    if (url.pathname === '/api/whatsapp/webhook') {
-      if (req.method === 'GET') return verifyWebhook(env, url);
-      if (req.method === 'POST') {
-        try { return await handleWebhook(req, env); } catch (e) { console.error('whatsapp webhook', e); return json({ ok: true }); }
-      }
-    }
 
     let res;
     try {

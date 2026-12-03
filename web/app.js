@@ -540,7 +540,7 @@ async function viewRecepcion(h) {
         if (r.status === 'ocupada') {
           const late = r.due_out_at <= now;
           if (r.kind === 'hora') due = `<span class="due ${late ? 'late' : ''}">${late ? 'Tiempo vencido' : 'Hasta ' + hnTime(r.due_out_at)}</span>`;
-          else if (hnDate(r.due_out_at) === today) due = `<span class="due">Sale hoy ${hnTime(r.due_out_at)}</span>${waTag(r)}`;
+          else if (hnDate(r.due_out_at) === today) due = `<span class="due">Sale hoy ${hnTime(r.due_out_at)}</span>`;
           else due = `<span class="due" style="color:var(--muted)">Sale ${hnShort(r.due_out_at)}</span>`;
         }
         if (r.status === 'limpiando' && r.cleaning_by) due = `<span class="who">${esc(r.cleaning_by)}</span>`;
@@ -744,9 +744,7 @@ function roomSheet(h, r) {
       ${stayAgainBtn(h, r)}
       <label>Nombre del huésped<input id="f-g" autocomplete="off" placeholder="Escribe para buscar clientes conocidos"></label>
       <div class="sugg" id="f-g-s"></div>
-      ${h.wa_enabled ? `<label>Celular con WhatsApp<input id="f-ph" type="tel" inputmode="tel" autocomplete="off" placeholder="Ej. 9999-8888"></label>
-      <p class="hint">El día de salida, a las ${esc(h.wa_send_time || '08:30')}, se le escribe por WhatsApp para preguntarle si se queda otra noche.</p>`
-      : `<label>Teléfono<input id="f-ph" type="tel" inputmode="tel" autocomplete="off" placeholder="Opcional"></label>`}
+      <label>Teléfono<input id="f-ph" type="tel" inputmode="tel" autocomplete="off" placeholder="Opcional"></label>
       <label>Empresa (si es a crédito o por convenio)<input id="f-co" list="companies" autocomplete="off" placeholder="Opcional">
         <datalist id="companies">${(h.companies || []).map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
       ${hourOK ? `<div class="seg" role="group" aria-label="Tipo"><button type="button" id="ty-n" aria-pressed="true">Por noche</button><button type="button" id="ty-h" aria-pressed="false">Por hora</button></div>` : ''}
@@ -865,7 +863,6 @@ function roomSheet(h, r) {
     sheet(`<h3>Hab. ${esc(r.number)}${isH ? ' · por hora' : ''}</h3>
       <p><b>${esc(r.guest)}</b></p>
       <p class="hint">Entró ${hnShort(r.check_in_at)} ${hnTime(r.check_in_at)} · ${isH ? 'Hasta las ' + hnTime(r.due_out_at) + ' (salida manual)' : 'Salida automática ' + hnDay(r.due_out_at) + ', ' + hnTime(r.due_out_at)}${r.pay === 'Pendiente' ? ' · Pago pendiente' : r.pay ? ' · Pagó con ' + esc(r.pay) : ''}</p>
-      ${waTag(r) ? `<p class="hint">WhatsApp: ${waTag(r, true)}</p>` : ''}
       ${h.guest_docs ? docsBox(r) : ''}
       ${accountBox(r)}
       ${r.pending_balance > 0 ? `<button class="btn" id="payNow">Debe ${fmt(r.pending_balance)} · Registrar pago</button>` : ''}
@@ -2148,13 +2145,6 @@ async function historySheet(id) {
 }
 
 // ---- Buscar clientes conocidos al escribir el nombre (recepción) ----
-/** Estado del mensaje de WhatsApp del día de salida. */
-function waTag(r, plain = false) {
-  const t = r.wa_reply === 'se_queda' ? 'se queda 1 noche más' : r.wa_reply === 'sale' ? 'confirmó que sale' : r.wa_reply === 'pide_quedarse' ? 'pide quedarse (revisar)' : r.wa_sent_at ? 'mensaje enviado' : '';
-  if (!t || plain) return t;
-  return `<span class="who">WhatsApp: ${t}</span>`;
-}
-
 function guestPicker(h, nameId, phoneId, coId) {
   const inp = $(nameId), box = $(nameId + '-s');
   let t, seq = 0;
