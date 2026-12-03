@@ -19,6 +19,7 @@ Se instala en el teléfono como una app (PWA), funciona en iPhone, Android y com
 - **Salida a las 11:00 a. m.** (configurable por hotel): la estadía termina sola, la habitación pasa a *Por limpiar* y limpieza recibe el aviso.
 - **Habitaciones por hora** (solo Prado Alto): avisa a recepción cuando vence el tiempo; la salida se registra a mano.
 - **Órdenes de compra** (solo Prado Alto): aviso para facturar a los 15 días y alerta a los 30 días sin cobrar.
+- **WhatsApp el día de salida** (ProKinto, 8:30 a. m.): pregunta al huésped si se queda otra noche; si dice que sí, la agrega sola con cobro pendiente; si no, le agradece y le recuerda la salida. Ver [docs/WHATSAPP.md](docs/WHATSAPP.md).
 - **Fecha y hora de Honduras** en todo: la caja del día cambia a medianoche local.
 
 **Seguridad**
