@@ -884,6 +884,34 @@ test('cotizaciones: gerencia guarda las cuentas para transferir', async () => {
   assert.equal((await api('POST', '/api/hotels/prado/quote-accounts', { token: conta, body: { accounts: [] } })).status, 403);
 });
 
+test('corregir una reserva que ya terminó: fechas, precio y nombre', async () => {
+  const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id DESC LIMIT 1").first();
+  const today = localDate(env);
+  const d0 = addDays(today, -3);
+  const ts = localToUtc(env, d0, '14:00'), due = localToUtc(env, addDays(today, -1), '11:00');
+  const st = await env.DB.prepare(`INSERT INTO stays (hotel_id, room_id, guest, kind, check_in_at, due_out_at, nights, hours, rate, room_type, checked_out_at, checkout_mode)
+    VALUES ('prado', ?, 'Huesped Corregir', 'noche', ?, ?, 2, 0, 1800, 'Sencilla', ?, 'manual')`).bind(room.id, ts, due, due).run();
+  const sid = st.meta.last_row_id;
+  await env.DB.prepare(`INSERT INTO sales (hotel_id, local_date, ts, concept, room, stay_id, kind, nights, hours, amount, pay, room_type)
+    VALUES ('prado', ?, ?, 'Hab. X · Huesped Corregir', ?, ?, 'hospedaje', 2, 0, 3600, 'Pendiente', 'Sencilla')`).bind(d0, ts, room.number, sid).run();
+  const info = await api('GET', `/api/stays/${sid}`, { token: recep });
+  assert.equal(info.status, 200, JSON.stringify(info.data));
+  assert.equal(info.data.finished, true);
+  // Salía un día antes y el precio era 1,400
+  const r = await api('PATCH', `/api/stays/${sid}`, { token: recep, body: { start: d0, end: addDays(today, -2), rate: 1400, guest: 'Huésped Corregido' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const sale = await env.DB.prepare('SELECT * FROM sales WHERE stay_id = ?').bind(sid).first();
+  assert.equal(sale.nights, 1); assert.equal(sale.amount, 1400); assert.match(sale.concept, /Huésped Corregido/);
+  const stay = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(sid).first();
+  assert.equal(stay.nights, 1); assert.equal(stay.rate, 1400); assert.ok(stay.checked_out_at <= stay.due_out_at);
+  // Una reserva terminada no puede salir después de hoy
+  assert.equal((await api('PATCH', `/api/stays/${sid}`, { token: recep, body: { start: d0, end: addDays(today, 1) } })).status, 400);
+  // Recepción solo hasta 7 días después de la salida; contabilidad siempre
+  await env.DB.prepare('UPDATE stays SET checked_out_at = ? WHERE id = ?').bind(Date.now() - 9 * 86400000, sid).run();
+  assert.equal((await api('PATCH', `/api/stays/${sid}`, { token: recep, body: { rate: 1500 } })).status, 403);
+  assert.equal((await api('PATCH', `/api/stays/${sid}`, { token: conta, body: { rate: 1500 } })).status, 200);
+});
+
 test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {
   const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id LIMIT 1").first();
   const ins = async (guest, company, date, nights, amount) => {

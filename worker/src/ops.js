@@ -644,8 +644,8 @@ export async function changeSalePay(env, user, saleId, b, { skipAudit = false } 
 }
 
 /** Cambia las noches de un cobro manteniendo su precio por noche. Devuelve la diferencia de monto. */
-async function resizeSale(env, x, n, fallbackRate) {
-  const per = x.nights ? x.amount / x.nights : (fallbackRate || 0);
+async function resizeSale(env, x, n, fallbackRate, forceRate) {
+  const per = forceRate != null ? forceRate : x.nights ? x.amount / x.nights : (fallbackRate || 0);
   const amt = Math.round(n * per * 100) / 100;
   if (x.pay === 'Pendiente' && x.paid_amount > amt + 0.009) throw bad('Ya se pagaron más noches de las que quedarían. Revisa los pagos primero.');
   const settled = x.pay === 'Pendiente' ? (x.paid_amount >= amt - 0.009 ? (x.settled_at || Date.now()) : null) : x.settled_at;
@@ -655,21 +655,70 @@ async function resizeSale(env, x, n, fallbackRate) {
   return amt - x.amount;
 }
 
-/** Editar una estadía en curso: fechas de entrada y salida (las noches y el cobro se ajustan) y forma de pago. */
-export async function editStay(env, user, stayId, b) {
-  const st = await openStay(env, stayId);
+const EDIT_PAST_DAYS = 7;
+/** Puede corregir esta estadía: en curso (recepción) o ya terminada (contabilidad/dueño siempre; recepción hasta 7 días después de la salida). */
+async function editableStay(env, user, stayId) {
+  const st = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(Number(stayId)).first();
+  if (!st) throw notFound('Estadía no encontrada.');
+  if (st.checkout_mode === 'cancelada') throw bad('Esta reserva está cancelada.');
+  if (!st.checked_out_at) { requireRole(user, st.hotel_id, 'recepcion'); return st; }
+  if (can(user, st.hotel_id, 'contabilidad')) return st;
   requireRole(user, st.hotel_id, 'recepcion');
+  if (Date.now() - st.checked_out_at > EDIT_PAST_DAYS * 86400000) throw forbidden(`Recepción puede corregir reservas hasta ${EDIT_PAST_DAYS} días después de la salida. Pide a contabilidad o a gerencia que la corrija.`);
+  return st;
+}
+
+/** Datos de una estadía para corregirla (desde pagos pendientes o el historial). */
+export async function stayInfo(env, user, stayId) {
+  const st = await editableStay(env, user, stayId);
+  const room = await getRoom(env, st.room_id);
+  const hotel = await getHotel(env, st.hotel_id);
+  const credit = isCreditCompany(hotel, st.company);
+  const { results: sales } = await env.DB.prepare("SELECT pay FROM sales WHERE stay_id = ? AND voided_at IS NULL AND kind IN ('hospedaje','hora') ORDER BY id").bind(st.id).all();
+  return {
+    stay_id: st.id, hotel_id: st.hotel_id, number: room.number, guest: st.guest, kind: st.kind, company: st.company, credit,
+    rate: credit && !seesCompanyPrices(user, st.hotel_id) ? null : st.rate, check_in_at: st.check_in_at, due_out_at: st.due_out_at,
+    checked_out_at: st.checked_out_at, finished: !!st.checked_out_at, pay: sales[0]?.pay || null, nights: st.nights,
+  };
+}
+
+/** Editar una estadía (en curso o ya terminada): fechas (las noches y el cobro se ajustan), precio por noche, nombre y forma de pago. */
+export async function editStay(env, user, stayId, b) {
+  const st = await editableStay(env, user, stayId);
+  const finished = !!st.checked_out_at;
   const hotel = await getHotel(env, st.hotel_id);
   const out = { ok: true, delta_nights: 0, delta_amount: 0 };
+  const before = { huesped: st.guest, precio: st.rate };
+  if (b.guest !== undefined && cleanStr(b.guest, 120) && cleanStr(b.guest, 120) !== st.guest) {
+    const g = cleanStr(b.guest, 120);
+    await env.DB.prepare('UPDATE stays SET guest = ? WHERE id = ?').bind(g, st.id).run();
+    await env.DB.prepare('UPDATE sales SET concept = replace(concept, ?, ?) WHERE stay_id = ?').bind(st.guest, g, st.id).run();
+    await audit(env, user, 'edicion_estadia', 'stay', st.id, { antes: { huesped: st.guest }, ahora: { huesped: g } });
+    st.guest = g; out.guest = g;
+  }
+  if (b.rate !== undefined && b.rate !== null && b.rate !== '' && st.kind === 'noche') {
+    if (isCreditCompany(hotel, st.company) && !seesCompanyPrices(user, hotel.id)) throw forbidden('El precio de empresa lo corrige contabilidad.');
+    const rate = money(b.rate);
+    if (!rate) throw bad('Escribe el precio por noche.');
+    if (rate !== st.rate) {
+      const { results: hs } = await env.DB.prepare("SELECT * FROM sales WHERE stay_id = ? AND kind = 'hospedaje' AND voided_at IS NULL ORDER BY id").bind(st.id).all();
+      let d = 0;
+      for (const x of hs) d += await resizeSale(env, x, x.nights, rate, rate);
+      await env.DB.prepare('UPDATE stays SET rate = ? WHERE id = ?').bind(rate, st.id).run();
+      await audit(env, user, 'edicion_estadia', 'stay', st.id, { antes: { precio: before.precio }, ahora: { precio: rate }, ajuste: Math.round(d * 100) / 100 });
+      st.rate = rate; out.delta_amount += d; out.rate = rate;
+    }
+  }
   if ((b.start || b.end) && st.kind === 'noche') {
     const today = localDate(env);
     const start = String(b.start || localDate(env, st.check_in_at));
     const end = String(b.end || localDate(env, st.due_out_at));
     if (!isDate(start) || !isDate(end)) throw bad('Fechas no válidas.');
-    if (start > today) throw bad('La entrada no puede ser en el futuro: el huésped ya está en la habitación.');
+    if (start > today) throw bad(finished ? 'La entrada no puede ser en el futuro.' : 'La entrada no puede ser en el futuro: el huésped ya está en la habitación.');
     if (daysBetween(start, today) > 366) throw bad('La entrada es demasiado antigua.');
     if (end <= start) throw bad('La salida debe ser después de la entrada.');
-    if (end < today) throw bad('La salida no puede ser antes de hoy. Si ya se fue, registra la salida.');
+    if (!finished && end < today) throw bad('La salida no puede ser antes de hoy. Si ya se fue, registra la salida.');
+    if (finished && end > today) throw bad('Esta reserva ya terminó: la salida no puede ser después de hoy. Si el huésped sigue, usa Extender en la habitación.');
     const nights = daysBetween(start, end);
     if (nights > 366) throw bad('Máximo 366 noches.');
     const inAt = localToUtc(env, start, localTime(env, st.check_in_at));
@@ -712,7 +761,9 @@ export async function editStay(env, user, stayId, b) {
     }
     await env.DB.prepare('UPDATE stays SET check_in_at = ?, due_out_at = ?, nights = ?, notified_due = 0 WHERE id = ?')
       .bind(inAt, due, nights, st.id).run();
+    if (finished) await env.DB.prepare('UPDATE stays SET checked_out_at = ? WHERE id = ?').bind(Math.min(due, Date.now()), st.id).run();
     out.delta_nights = delta;
+    out.delta_amount = Math.round(out.delta_amount * 100) / 100;
     out.due_out_at = due;
     await audit(env, user, 'edicion_estadia', 'stay', st.id, {
       antes: { entrada: localDate(env, st.check_in_at), salida: localDate(env, st.due_out_at), noches: st.nights },

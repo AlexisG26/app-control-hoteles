@@ -619,8 +619,10 @@ function paySheet(h, p) {
       <input id="f-ph" type="file" accept="image/*"></label>
     <img id="prev" class="photo" alt="" hidden>
     <div class="calc" id="calc"></div><div class="err" id="err"></div>
+    ${p.stay_id ? '<button class="btn ghost" id="fixr">Corregir la reserva (fechas, noches o precio)</button>' : ''}
     <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Registrar pago</button></div>`, () => {
     bindProofs($('sheetHost'));
+    if ($('fixr')) $('fixr').onclick = () => editStayById(h, p.stay_id, () => paySheet(h, p));
     const moreHint = `Esta cuenta solo tiene <b>${p.nights_left} noche${p.nights_left === 1 ? '' : 's'}</b> por pagar (${fmt(p.balance)}). Si el huésped se quedó más noches, primero agrégalas en la habitación con <b>Extender</b> o <b>Editar estadía</b>, y luego registra el pago.`;
     let warn = '';
     const showCalc = () => {
@@ -1007,38 +1009,52 @@ function pickerBody(current) {
   }
   return b;
 }
-function editStaySheet(h, r) {
+// Abre la corrección de una reserva por su id (en curso o ya terminada).
+async function editStayById(h, stayId, back) {
+  try { const r = await api('GET', `/api/stays/${stayId}`); editStaySheet(h, r, back); } catch (e) { toast(e.message); }
+}
+function editStaySheet(h, r, back) {
   const isH = r.kind === 'hora';
+  const fin = !!r.finished;
   const canPay = r.pay && EDIT_PAY(h).includes(r.pay);
   const s0 = hnDate(r.check_in_at), e0 = hnDate(r.due_out_at);
   const today = hnDate();
-  sheet(`<h3>Editar · Hab. ${esc(r.number)}</h3>
-    <p><b>${esc(r.guest)}</b></p>
+  const showRate = !isH && r.rate != null;
+  sheet(`<h3>${fin ? 'Corregir reserva' : 'Editar'} · Hab. ${esc(r.number)}</h3>
+    ${fin ? '<p class="hint">Esta reserva ya terminó. Corrige las fechas, el precio o el nombre: el cobro se ajusta solo y queda registrado quién lo cambió.</p>' : ''}
+    <label>Nombre del huésped<input id="f-eg" maxlength="120" value="${esc(r.guest)}"></label>
     ${isH ? '' : `<p class="hint">Toca el día de entrada y luego el de salida. Si cambian las noches, el cobro se ajusta solo.</p><div id="cale"></div><p class="hint" id="ecalc"></p>`}
+    ${showRate ? `<label>Precio por noche (L)<input id="f-er" type="number" min="1" step="any" inputmode="decimal" value="${r.rate}"></label>` : ''}
     ${canPay ? payPicker(h, r.pay, true) + '<p class="hint">Elige <b>Pendiente</b> si todavía no ha pagado: sale de la caja y luego se cobra con "Registrar pago".</p>' : r.pay === 'Pendiente' ? '<p class="hint">Pago pendiente: cuando pague, usa "Registrar pago" en la habitación.</p>' : ''}
     <div class="err" id="err"></div>
     <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar cambios</button></div>`, () => {
-    $('c').onclick = () => roomSheet(h, r);
+    $('c').onclick = () => (back ? back() : r.id ? roomSheet(h, r) : closeSheet());
     if (canPay) bindPayPicker();
     let st = s0, en = e0;
     if (!isH) {
       const old = Math.round((parseD(e0) - parseD(s0)) / 86400000);
       const calc = () => {
         const n = Math.round((parseD(en) - parseD(st)) / 86400000);
-        const d = n - old;
-        const money = r.rate && !r.credit ? ` · ${d > 0 ? 'se cobra' : 'se descuenta'} ${fmt(Math.abs(d) * r.rate)}` : '';
-        $('ecalc').innerHTML = `Entra <b>${hnShort(parseD(st))}</b> · sale <b>${hnDay(parseD(en))}, ${h.checkout_time}</b> · ${n} noche${n === 1 ? '' : 's'}${d ? ` (${d > 0 ? '+' : ''}${d}${money})` : ''}`;
-        if (en < today) $('ecalc').innerHTML += '<br><b>La salida no puede ser antes de hoy.</b>';
+        const rate = showRate ? (+$('f-er').value || r.rate) : r.rate;
+        const total = rate && !(r.credit && !showRate) ? ` · total ${fmt(n * rate)}` : '';
+        $('ecalc').innerHTML = `Entra <b>${hnShort(parseD(st))}</b> · sale <b>${hnDay(parseD(en))}, ${h.checkout_time}</b> · ${n} noche${n === 1 ? '' : 's'}${n !== old ? ` (antes ${old})` : ''}${total}`;
+        if (!fin && en < today) $('ecalc').innerHTML += '<br><b>La salida no puede ser antes de hoy.</b>';
+        if (fin && en > today) $('ecalc').innerHTML += '<br><b>Esta reserva ya terminó: la salida no puede ser después de hoy.</b>';
       };
       stayCalendar($('cale'), { start: s0, end: e0, mode: 'range', maxStart: today, maxNights: 366, onChange: (a, b) => { st = a; en = b; calc(); } });
+      if (showRate) $('f-er').oninput = calc;
       calc();
     }
     $('ok').onclick = (e) => act(e.target, async () => {
       const b = {};
       if (!isH && (st !== s0 || en !== e0)) {
-        if (en < today) throw new Error('La salida no puede ser antes de hoy. Si ya se fue, registra la salida.');
+        if (!fin && en < today) throw new Error('La salida no puede ser antes de hoy. Si ya se fue, registra la salida.');
+        if (fin && en > today) throw new Error('Esta reserva ya terminó: la salida no puede ser después de hoy.');
         Object.assign(b, { start: st, end: en });
       }
+      const g = $('f-eg').value.trim();
+      if (g && g !== r.guest) b.guest = g;
+      if (showRate && +$('f-er').value && +$('f-er').value !== r.rate) b.rate = +$('f-er').value;
       if (canPay && ($('f-ep').value !== r.pay || +$('f-eusd').value > 0)) Object.assign(b, pickerBody(r.pay));
       if (!Object.keys(b).length) throw new Error('No cambiaste nada.');
       await api('PATCH', `/api/stays/${r.stay_id}`, b);
@@ -2149,8 +2165,9 @@ async function historySheet(id) {
       let det = ''; try { const j = JSON.parse(a.detail || '{}'); det = j.reason || j.motivo || (j.ahora && typeof j.ahora === 'string' ? j.ahora : '') || (j.ahora && j.ahora.salida ? `${j.ahora.entrada} → ${j.ahora.salida}` : ''); } catch { /* */ }
       return `<li><div class="d">${esc(LOG_LABEL[a.action] || a.action)}${det ? `<small>${esc(det)}</small>` : ''}</div><span class="m" style="font-size:14px">${esc(a.user_name || 'Sistema')}<br><small>${hnShort(a.ts)} ${hnTime(a.ts)}</small></span></li>`;
     }).join('')}</ul>` : ''}
-    <div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
+    <div class="row"><button class="btn ghost" id="c">Cerrar</button>${s.checkout_mode !== 'cancelada' ? '<button class="btn" id="hfix">Corregir reserva</button>' : ''}</div>`, () => {
     $('c').onclick = closeSheet;
+    if ($('hfix')) $('hfix').onclick = () => { const h = (me.hotels || []).find((x) => x.id === s.hotel_id) || { id: s.hotel_id, checkout_time: '11:00' }; editStayById(h, s.id, () => historySheet(id)); };
     if (d.docs && d.docs.length) loadDocImages($('hdocs'), d.docs.map((x) => ({ ...x, label: { cedula_frente: 'Cédula (frente)', cedula_reverso: 'Cédula (reverso)', firma: 'Firma' }[x.kind] })));
   });
 }
