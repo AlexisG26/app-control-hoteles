@@ -781,14 +781,14 @@ export async function payPending(env, user, saleId, { pay, nights, amount, photo
   const left = Math.max(0, (s.nights || 0) - (s.paid_nights || 0));
   let n = 0;
   if (s.nights) {
-    n = posInt(nights, left || 1);
-    if (n > left) throw bad(`Solo quedan ${left} noche${left === 1 ? '' : 's'} por pagar.`);
+    n = posInt(nights, 365);
+    if (n > left) throw bad(`Esta cuenta solo tiene ${left} noche${left === 1 ? '' : 's'} por pagar. Si el huésped se quedó más noches, primero agrégalas a la estadía (Extender o Editar estadía en la habitación).`);
   }
   // Monto: el que escriban; si no, el proporcional a las noches (y el saldo exacto si paga todo lo que falta).
   let amt = amount !== undefined && amount !== null && amount !== '' ? money(amount)
     : (s.nights ? (n === left ? balance : Math.round((s.amount / s.nights) * n * 100) / 100) : balance);
   if (!amt) throw bad('Escribe el monto que pagó.');
-  if (amt > balance + 0.009) throw bad(`El pago es mayor que el saldo pendiente (L ${balance}).`);
+  if (amt > balance + 0.009) throw bad(`El pago (L ${amt}) es mayor que lo que debe (L ${balance}). Si se quedó más noches, primero agrégalas a la estadía; si el precio estaba mal, corrígelo en Editar estadía.`);
   if (pay === 'Transferencia' && !(photo && photo.size)) throw bad('Sube la foto del comprobante de la transferencia.');
   let proofKey = null;
   if (photo && photo.size) {

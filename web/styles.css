@@ -457,6 +457,8 @@ details summary { cursor: pointer; font-weight: 600; color: var(--accent); paddi
 .stepper { display: flex; align-items: stretch; gap: 0; max-width: 240px; background: var(--soft); border-radius: 12px; overflow: hidden; }
 .stepper button { width: 52px; min-height: 48px; border: 0; background: none; font-size: 24px; font-weight: 500; cursor: pointer; color: var(--accent); }
 .stepper button:active { background: var(--fill); }
+.stepper button.off { opacity: .35; }
+.err-inline { color: var(--danger, #ff3b30); font-weight: 600; }
 .stepper input { border-radius: 0; text-align: center; font-family: var(--display); font-size: 20px; font-weight: 600; background: transparent !important; box-shadow: none !important; }
 
 /* Tipos de habitación y segmentos especiales */

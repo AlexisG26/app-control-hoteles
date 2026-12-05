@@ -621,23 +621,34 @@ function paySheet(h, p) {
     <div class="calc" id="calc"></div><div class="err" id="err"></div>
     <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Registrar pago</button></div>`, () => {
     bindProofs($('sheetHost'));
-    const upd = () => {
-      if (byNight) {
-        const n = Math.min(p.nights_left, Math.max(1, Math.floor(+$('f-n').value || 1)));
-        $('f-a').value = n === p.nights_left ? p.balance : Math.round(per * n * 100) / 100;
-      }
+    const moreHint = `Esta cuenta solo tiene <b>${p.nights_left} noche${p.nights_left === 1 ? '' : 's'}</b> por pagar (${fmt(p.balance)}). Si el huésped se quedó más noches, primero agrégalas en la habitación con <b>Extender</b> o <b>Editar estadía</b>, y luego registra el pago.`;
+    let warn = '';
+    const showCalc = () => {
       const a = +$('f-a').value || 0;
       const rest = Math.max(0, p.balance - a);
       const nLeft = byNight ? p.nights_left - Math.min(p.nights_left, +$('f-n').value || 0) : 0;
-      $('calc').innerHTML = rest <= 0.009 ? '<b>Queda saldado.</b>' : `Quedará un saldo de <b>${fmt(rest)}</b>${byNight ? ` (${nLeft} noche${nLeft === 1 ? '' : 's'} por pagar)` : ''}.`;
+      $('calc').innerHTML = (a > p.balance + 0.009
+        ? `<span class="err-inline">El monto (${fmt(a)}) es mayor que lo que debe (${fmt(p.balance)}).</span> ${byNight ? moreHint : 'Revisa el monto.'}`
+        : rest <= 0.009 ? '<b>Queda saldado.</b>' : `Quedará un saldo de <b>${fmt(rest)}</b>${byNight ? ` (${nLeft} noche${nLeft === 1 ? '' : 's'} por pagar)` : ''}.`)
+        + (warn ? `<br>${warn}` : '');
+      if (byNight) { const n = +$('f-n').value || 1; $('nm').classList.toggle('off', n <= 1); $('np').classList.toggle('off', n >= p.nights_left); }
+    };
+    const upd = () => {
+      if (byNight) {
+        const typed = Math.floor(+$('f-n').value || 1);
+        const n = Math.min(p.nights_left, Math.max(1, typed));
+        if (typed > p.nights_left) { $('f-n').value = n; warn = moreHint; }
+        $('f-a').value = n === p.nights_left ? p.balance : Math.round(per * n * 100) / 100;
+      }
+      showCalc();
       $('phReq').textContent = $('f-m').value === 'Transferencia' ? '(obligatoria para transferencia)' : $('f-m').value === 'PayPal' ? '(recomendada: captura del pago de PayPal)' : '(opcional)';
     };
     if (byNight) {
-      $('f-n').oninput = upd;
-      $('nm').onclick = () => { $('f-n').value = Math.max(1, (+$('f-n').value || 1) - 1); upd(); };
-      $('np').onclick = () => { $('f-n').value = Math.min(p.nights_left, (+$('f-n').value || 0) + 1); upd(); };
+      $('f-n').oninput = () => { warn = ''; upd(); };
+      $('nm').onclick = () => { warn = ''; const n = Math.floor(+$('f-n').value || 1); if (n <= 1) { warn = 'Lo mínimo es 1 noche.'; showCalc(); return; } $('f-n').value = n - 1; upd(); };
+      $('np').onclick = () => { warn = ''; const n = Math.floor(+$('f-n').value || 0); if (n >= p.nights_left) { warn = moreHint; showCalc(); return; } $('f-n').value = n + 1; upd(); };
     }
-    $('f-a').oninput = () => { const a = +$('f-a').value || 0; const rest = Math.max(0, p.balance - a); $('calc').innerHTML = rest <= 0.009 ? '<b>Queda saldado.</b>' : `Quedará un saldo de <b>${fmt(rest)}</b>.`; };
+    $('f-a').oninput = () => { warn = ''; showCalc(); };
     $('f-m').onchange = upd;
     $('f-ph').onchange = () => { const f = $('f-ph').files[0]; if (f) { $('prev').src = URL.createObjectURL(f); $('prev').hidden = false; } };
     upd();
