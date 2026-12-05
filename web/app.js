@@ -75,7 +75,7 @@ function go(hash) { if (location.hash === hash) render(); else location.hash = h
 function homeRoute() {
   if (isGlobal()) return '#/global';
   const h = me.hotels[0];
-  if (!h) return '#/ajustes';
+  if (!h) return me.events?.length ? (me.events.length === 1 ? `#/eventos/${me.events[0].id}` : '#/eventos') : '#/ajustes';
   const order = [['recepcion', 'recepcion'], ['limpieza', 'limpieza'], ['mantenimiento', 'problemas'], ['contabilidad', 'contabilidad']];
   for (const [role, view] of order) if (h.roles.includes(role) && hotelTabs(h).some((t) => t[0] === view)) return `#/hotel/${h.id}/${view}`;
   return '#/ajustes';
@@ -90,7 +90,7 @@ function hotelTabs(h) {
   if (me?.user?.is_owner) t.push(['historial', 'Historial', 'history']);
   return t;
 }
-const globalTabs = () => [['#/global', 'Resumen', 'grid'], ['#/finanzas', 'Finanzas', 'chart'], ['#/historial', 'Historial', 'history'], ['#/clientes', 'Clientes', 'person'], ['#/usuarios', 'Equipo', 'users']];
+const globalTabs = () => [['#/global', 'Resumen', 'grid'], ['#/finanzas', 'Finanzas', 'chart'], ['#/historial', 'Historial', 'history'], ['#/clientes', 'Clientes', 'person'], ['#/eventos', 'Eventos', 'ticket'], ['#/usuarios', 'Equipo', 'users']];
 
 window.addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && me) softRefresh(); });
@@ -119,6 +119,7 @@ async function render() {
       if (!fn || !hotelTabs(h).some((t) => t[0] === view)) return go(homeRoute());
       return await fn(h);
     }
+    if (r.name === 'eventos' && (me.user.is_owner || me.events?.length)) return r.parts[1] ? await viewEvento(+r.parts[1]) : await viewEventos();
     if (r.name === 'avisos') return await viewAvisos();
     if (r.name === 'ajustes') return await viewAjustes();
     if (r.name === 'usuarios' && me.user.is_owner) return await viewUsuarios();
@@ -155,6 +156,7 @@ const ICON = {
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.5M17.5 19a5 5 0 0 0-2.5-4.3"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  ticket: '<path d="M4 7h16v3a2 2 0 0 0 0 4v3H4v-3a2 2 0 0 0 0-4z"/><path d="M14 7v10" stroke-dasharray="2 2"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n] || ''}</svg>`;
@@ -2209,6 +2211,128 @@ function guestPicker(h, nameId, phoneId, coId) {
 
 // ---------------- Clientes (solo gerencia) ----------------
 const HOTEL_SHORT = (id) => (me.hotels.find((h) => h.id === id)?.name || id).replace('Hostal ', '');
+// ---------------- Eventos privados: lista de invitados y control de ingreso ----------------
+const evState = { q: '', filter: 'todos' };
+async function viewEventos() {
+  const list = await api('GET', '/api/events');
+  const owner = me.user.is_owner;
+  app.innerHTML = header({ global: owner, view: '#/eventos', title: 'Eventos' }) + `
+    <h1 class="page-title">Eventos</h1>
+    ${owner ? '<button class="btn" id="newev">+ Nuevo evento</button>' : ''}
+    <section class="panel">${list.length ? `<ul class="list">${list.map((e) => `<li class="tap" data-ev="${e.id}"><div class="d"><b>${esc(e.name)}</b>
+      <small>${e.event_date ? longDate(e.event_date) + ' · ' : ''}${e.guests} invitado${e.guests === 1 ? '' : 's'} · ${e.arrived} entraron</small></div>
+      <span class="m">${e.guests ? Math.round(e.arrived / e.guests * 100) + '%' : ''}</span></li>`).join('')}</ul>` : '<p class="hint">No hay eventos.</p>'}</section>`;
+  app.querySelectorAll('[data-ev]').forEach((li) => { li.onclick = () => go('#/eventos/' + li.dataset.ev); });
+  if ($('newev')) $('newev').onclick = () => eventSheet(null);
+}
+function eventSheet(ev) {
+  sheet(`<h3>${ev ? 'Editar evento' : 'Nuevo evento'}</h3>
+    <label>Nombre<input id="ev-n" maxlength="120" value="${esc(ev?.name || '')}" placeholder="Ej. Rave Abelardo"></label>
+    <label>Fecha (opcional)<input id="ev-d" type="date" value="${ev?.event_date || ''}"></label>
+    <div class="err" id="err"></div>
+    ${ev ? '<button class="btn ghost" id="del">Borrar evento y su lista</button>' : ''}
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const body = { name: $('ev-n').value.trim(), date: $('ev-d').value || null };
+      if (!body.name) throw new Error('Escribe el nombre del evento.');
+      if (ev) await api('PATCH', `/api/events/${ev.id}`, body);
+      else { const r = await api('POST', '/api/events', body); me = null; act.next = () => go('#/eventos/' + r.id); }
+    }, 'Evento guardado');
+    if ($('del')) $('del').onclick = (e) => {
+      if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = '¿Seguro? Se borra toda la lista. Toca otra vez'; return; }
+      act(e.target, async () => { await api('DELETE', `/api/events/${ev.id}`); me = null; act.next = () => go('#/eventos'); }, 'Evento borrado');
+    };
+  });
+}
+function guestsSheet(ev) {
+  sheet(`<h3>Agregar invitados</h3>
+    <p class="hint">Pega la lista: <b>un nombre por línea</b>. Si quieres una nota, ponla entre paréntesis o después de un guion, ej. <i>Ana López (VIP)</i> o <i>José Pérez - mesa 4</i>. Los nombres repetidos no se agregan dos veces.</p>
+    <label>Lista de invitados<textarea id="ev-g" rows="10" placeholder="Ana López&#10;José Pérez (VIP)&#10;María Gómez - mesa 4"></textarea></label>
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Agregar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const r = await api('POST', `/api/events/${ev.id}/guests`, { text: $('ev-g').value });
+      toast(`${r.added} agregado${r.added === 1 ? '' : 's'}${r.repeated ? ` · ${r.repeated} ya estaba${r.repeated === 1 ? '' : 'n'}` : ''}`);
+    });
+  });
+}
+async function staffSheet(ev) {
+  const users = (await api('GET', '/api/users')).filter((u) => u.active && !u.is_owner);
+  sheet(`<h3>Quién trabaja la puerta</h3>
+    <p class="hint">Estas personas solo ven este evento: buscan al invitado y marcan que entró. No pueden cambiar la lista. Si alguien no aparece, créalo en <b>Equipo</b> sin ningún hotel.</p>
+    ${users.length ? `<ul class="list">${users.map((u) => `<li><label class="check"><input type="checkbox" value="${u.id}" ${ev.staff?.includes(u.id) ? 'checked' : ''}> ${esc(u.name)} <small>${esc(u.email)}</small></label></li>`).join('')}</ul>` : '<p class="hint">No hay usuarios todavía.</p>'}
+    <div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = (e) => act(e.target, () => api('PATCH', `/api/events/${ev.id}`, { staff: [...$('sheetHost').querySelectorAll('input[type=checkbox]:checked')].map((x) => +x.value) }), 'Personal guardado');
+  });
+}
+function guestEditSheet(ev, g) {
+  sheet(`<h3>Invitado</h3>
+    <label>Nombre<input id="eg-n" maxlength="120" value="${esc(g.name)}"></label>
+    <label>Nota<input id="eg-o" maxlength="160" value="${esc(g.note || '')}"></label>
+    <div class="err" id="err"></div>
+    <button class="btn ghost" id="del">Quitar de la lista</button>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('ok').onclick = (e) => act(e.target, () => api('PATCH', `/api/event-guests/${g.id}`, { name: $('eg-n').value.trim(), note: $('eg-o').value.trim() }), 'Guardado');
+    $('del').onclick = (e) => act(e.target, () => api('PATCH', `/api/event-guests/${g.id}`, { delete: true }), 'Quitado de la lista');
+  });
+}
+async function viewEvento(id) {
+  const ev = await api('GET', `/api/events/${id}`);
+  const owner = me.user.is_owner;
+  if (evState.id !== id) { evState.id = id; evState.q = ''; evState.filter = 'todos'; }
+  const arrived = ev.guests.filter((g) => g.checked_in_at).length;
+  app.innerHTML = header({ global: owner, view: '#/eventos', title: ev.name }) + `
+    ${owner || (me.events || []).length > 1 ? '<a class="btn ghost small" href="#/eventos" style="margin-bottom:8px">‹ Eventos</a>' : ''}
+    <h1 class="page-title">${esc(ev.name)}</h1>
+    ${ev.event_date ? `<p class="hint" style="margin-top:-8px">${longDate(ev.event_date)}</p>` : ''}
+    <div class="kpis k3"><div><span>Invitados</span><b>${ev.guests.length}</b></div><div><span>Entraron</span><b>${arrived}</b></div><div><span>Faltan</span><b>${ev.guests.length - arrived}</b></div></div>
+    ${owner ? `<div class="row" style="flex-wrap:wrap"><button class="btn small" id="addg">+ Invitados</button><button class="btn ghost small" id="staff">Personal de puerta${ev.staff?.length ? ` (${ev.staff.length})` : ''}</button><button class="btn ghost small" id="edev">Editar</button></div>` : ''}
+    <div class="ev-search"><input id="evq" type="search" placeholder="Buscar invitado por nombre…" autocomplete="off" value="${esc(evState.q)}"></div>
+    <div class="seg" role="group" aria-label="Mostrar">${[['todos', 'Todos'], ['faltan', 'Faltan'], ['entraron', 'Entraron']].map(([k, l]) => `<button aria-pressed="${evState.filter === k}" data-evf="${k}">${l}</button>`).join('')}</div>
+    <section class="panel"><ul class="list" id="evlist"></ul></section>`;
+  const norm = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const draw = () => {
+    const q = norm(evState.q).trim();
+    const list = ev.guests.filter((g) => (evState.filter === 'todos' || (evState.filter === 'faltan') === !g.checked_in_at) && (!q || norm(g.name).includes(q) || norm(g.note).includes(q)));
+    $('evlist').innerHTML = list.length ? list.map((g) => `<li><div class="d"><b>${esc(g.name)}</b>${g.note ? `<small>${esc(g.note)}</small>` : ''}
+      ${g.checked_in_at ? `<small>Entró ${hnTime(g.checked_in_at)}${g.checked_in_by_name ? ' · marcó ' + esc(g.checked_in_by_name) : ''}</small>` : ''}</div>
+      <span class="acts">${g.checked_in_at ? `<span class="tag t-ok">Entró</span>${owner || (g.checked_in_by === me.user.id && Date.now() - g.checked_in_at < 600000) ? ` <button class="mini" data-evu="${g.id}">Deshacer</button>` : ''}` : `<button class="mini primary ev-in" data-evi="${g.id}">Entró</button>`}
+      ${owner ? ` <button class="mini" data-eve="${g.id}">✎</button>` : ''}</span></li>`).join('')
+      : `<li><div class="d">${q ? `No está en la lista: <b>${esc(evState.q)}</b>` : evState.filter === 'entraron' ? 'Todavía no ha entrado nadie.' : ev.guests.length ? 'Ya entraron todos.' : 'La lista está vacía.'}</div></li>`;
+    $('evlist').querySelectorAll('[data-evi]').forEach((b) => {
+      b.onclick = async () => {
+        const g = ev.guests.find((x) => x.id === +b.dataset.evi);
+        b.disabled = true;
+        try { await api('POST', `/api/event-guests/${g.id}/checkin`, {}); toast(`✓ ${g.name} entró`); evState.q = ''; await viewEvento(id); $('evq')?.focus(); }
+        catch (e) { toast(e.message); await viewEvento(id); }
+      };
+    });
+    $('evlist').querySelectorAll('[data-evu]').forEach((b) => {
+      b.onclick = async () => { b.disabled = true; try { await api('POST', `/api/event-guests/${b.dataset.evu}/checkin`, { undo: true }); toast('Deshecho'); } catch (e) { toast(e.message); } await viewEvento(id); };
+    });
+    $('evlist').querySelectorAll('[data-eve]').forEach((b) => { b.onclick = () => guestEditSheet(ev, ev.guests.find((x) => x.id === +b.dataset.eve)); });
+  };
+  draw();
+  $('evq').oninput = () => { evState.q = $('evq').value; draw(); };
+  app.querySelectorAll('[data-evf]').forEach((b) => { b.onclick = () => { evState.filter = b.dataset.evf; app.querySelectorAll('[data-evf]').forEach((x) => x.setAttribute('aria-pressed', x === b)); draw(); }; });
+  if (owner) {
+    $('addg').onclick = () => guestsSheet(ev);
+    $('staff').onclick = () => staffSheet(ev).catch((e) => toast(e.message));
+    $('edev').onclick = () => eventSheet(ev);
+  }
+  // Varias personas en la puerta: se actualiza sola cada 15 s (sin borrar lo que se está buscando)
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(async () => {
+    if (document.hidden || document.querySelector('.scrim') || document.activeElement?.id === 'evq' || location.hash !== '#/eventos/' + id) return;
+    try { const y = scrollY; await viewEvento(id); scrollTo(0, y); } catch { /* sin conexión */ }
+  }, 15000);
+}
+
 async function viewClientes() {
   const f = LS.get('ch-cli', { hotel: 'all', sort: 'recent', q: '' });
   const qs = new URLSearchParams({ hotel: f.hotel, sort: f.sort, q: f.q });

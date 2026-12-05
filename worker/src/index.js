@@ -14,6 +14,7 @@ import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from '
 import { commissionReport, setCommissionRule, setCommissionPaid, commissionAccount, addCommissionMovement, voidCommissionMovement } from './commissions.js';
 import { uploadStayDoc, listStayDocs, getDoc } from './docs.js';
 import { listQuotes, createQuote, setQuoteStatus, setQuoteAccounts } from './quotes.js';
+import { myEvents, getEvent, createEvent, updateEvent, deleteEvent, addGuests, editGuest, checkInGuest } from './events.js';
 import { draftInvoices, listInvoices, saveInvoices, deleteInvoice } from './invoices.js';
 import { handleMcp } from './mcp.js';
 import { notify } from './notify.js';
@@ -75,7 +76,7 @@ on('GET', '/api/me', async ({ env, user }) => {
   });
   return json({
     user: { id: user.id, email: user.email, name: user.name, is_owner: !!user.is_owner },
-    hotels, pay: PAY, pay_now: PAY_NOW, today: localDate(env),
+    hotels, pay: PAY, pay_now: PAY_NOW, today: localDate(env), events: (await myEvents(env, user)).map((e) => ({ id: e.id, name: e.name })),
     vapidPublicKey: env.VAPID_PUBLIC_KEY || null,
   });
 });
@@ -207,6 +208,16 @@ on('GET', '/api/hotels/:hotel/invoices/draft', async ({ env, user, p, url }) => 
 on('GET', '/api/hotels/:hotel/invoices', async ({ env, user, p }) => json(await listInvoices(env, user, p.hotel)));
 on('POST', '/api/hotels/:hotel/invoices', async ({ req, env, user, p }) => json(await saveInvoices(env, user, p.hotel, await body(req))));
 on('DELETE', '/api/invoices/:id', async ({ env, user, p }) => json(await deleteInvoice(env, user, p.id)));
+
+// ---------- Eventos privados (lista de invitados) ----------
+on('GET', '/api/events', async ({ env, user }) => json(await myEvents(env, user)));
+on('POST', '/api/events', async ({ req, env, user }) => json(await createEvent(env, user, await body(req))));
+on('GET', '/api/events/:id', async ({ env, user, p }) => json(await getEvent(env, user, p.id)));
+on('PATCH', '/api/events/:id', async ({ req, env, user, p }) => json(await updateEvent(env, user, p.id, await body(req))));
+on('DELETE', '/api/events/:id', async ({ env, user, p }) => json(await deleteEvent(env, user, p.id)));
+on('POST', '/api/events/:id/guests', async ({ req, env, user, p }) => json(await addGuests(env, user, p.id, await body(req))));
+on('PATCH', '/api/event-guests/:id', async ({ req, env, user, p }) => json(await editGuest(env, user, p.id, await body(req))));
+on('POST', '/api/event-guests/:id/checkin', async ({ req, env, user, p }) => json(await checkInGuest(env, user, p.id, await body(req))));
 
 // ---------- Usuarios (solo el dueño) ----------
 on('GET', '/api/users', async ({ env, user }) => {

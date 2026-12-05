@@ -578,3 +578,11 @@ details summary { cursor: pointer; font-weight: 600; color: var(--accent); paddi
 .qitems .qdesc textarea { min-height: 64px; font-size: 16px; }
 .acc { gap: 10px; }
 .acc .mini { align-self: flex-start; }
+
+/* Eventos: buscador fijo arriba y botón grande para marcar ingreso */
+.ev-search { position: sticky; top: calc(env(safe-area-inset-top) + 8px); z-index: 5; margin: 10px 0; }
+.ev-search input { width: 100%; font-size: 17px; min-height: 48px; }
+.mini.ev-in { min-height: 40px; padding: 0 18px; font-size: 16px; }
+label.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+label.check small { color: var(--muted, #8e8e93); }
+.kpis.k3 { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 8px; }

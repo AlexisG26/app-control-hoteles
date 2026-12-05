@@ -912,6 +912,36 @@ test('corregir una reserva que ya terminó: fechas, precio y nombre', async () =
   assert.equal((await api('PATCH', `/api/stays/${sid}`, { token: conta, body: { rate: 1500 } })).status, 200);
 });
 
+test('eventos: lista de invitados y marcar quién entró', async () => {
+  // Personal de puerta sin hoteles
+  const cu = await api('POST', '/api/users', { token: owner, body: { name: 'Puerta Uno', email: 'puerta@example.com', memberships: [] } });
+  assert.equal(cu.status, 200);
+  const door = await login('puerta@example.com');
+  const evs = await api('GET', '/api/events', { token: owner });
+  const rave = evs.data.find((e) => e.name === 'Rave Abelardo');
+  assert.ok(rave);
+  assert.equal((await api('GET', `/api/events/${rave.id}`, { token: door })).status, 403);
+  assert.equal((await api('POST', `/api/events/${rave.id}/guests`, { token: door, body: { text: 'X' } })).status, 403);
+  const add = await api('POST', `/api/events/${rave.id}/guests`, { token: owner, body: { text: '1. Ana López\n2. José Pérez (VIP)\nana lopez\n- María Gómez - mesa 4' } });
+  assert.equal(add.status, 200); assert.equal(add.data.added, 3); assert.equal(add.data.repeated, 1);
+  assert.equal((await api('PATCH', `/api/events/${rave.id}`, { token: owner, body: { staff: [cu.data.id] } })).status, 200);
+  const me2 = await api('GET', '/api/me', { token: door });
+  assert.deepEqual(me2.data.events.map((e) => e.name), ['Rave Abelardo']);
+  const ev = await api('GET', `/api/events/${rave.id}`, { token: door });
+  assert.equal(ev.data.guests.length, 3);
+  assert.equal(ev.data.staff, undefined);
+  const jose = ev.data.guests.find((g) => g.name === 'José Pérez');
+  assert.equal(jose.note, 'VIP');
+  assert.equal(ev.data.guests.find((g) => g.name === 'María Gómez').note, 'mesa 4');
+  assert.equal((await api('POST', `/api/event-guests/${jose.id}/checkin`, { token: door, body: {} })).status, 200);
+  const again = await api('POST', `/api/event-guests/${jose.id}/checkin`, { token: door, body: {} });
+  assert.equal(again.status, 400); assert.match(again.data.error, /ya entró/);
+  assert.equal((await api('POST', `/api/event-guests/${jose.id}/checkin`, { token: door, body: { undo: true } })).status, 200);
+  const list = await api('GET', '/api/events', { token: door });
+  assert.equal(list.data[0].guests, 3); assert.equal(list.data[0].arrived, 0);
+  assert.equal((await api('DELETE', `/api/events/${rave.id}`, { token: door })).status, 403);
+});
+
 test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {
   const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id LIMIT 1").first();
   const ins = async (guest, company, date, nights, amount) => {
