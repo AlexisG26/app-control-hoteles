@@ -1853,7 +1853,10 @@ async function viewContabilidad(h) {
     h.allow_po ? api('GET', `/api/hotels/${h.id}/po`) : Promise.resolve([]),
     api('GET', `/api/hotels/${h.id}/pending`),
   ]);
-  const comm = await api('GET', `/api/commissions?hotel=${h.id}&month=${today.slice(0, 7)}`).catch(() => null);
+  const [comm, cacc] = await Promise.all([
+    api('GET', `/api/commissions?hotel=${h.id}&month=${today.slice(0, 7)}`).catch(() => null),
+    api('GET', `/api/commissions/account?hotel=${h.id}`).catch(() => null),
+  ]);
   const days = [...Array(7)].map((_, i) => addDays(wk, i));
   const live = sales.filter((s) => !s.voided_at && s.pay !== 'Pendiente'); // dinero recibido
   const pays = me.pay.filter((p) => p !== 'Pendiente' && (p !== 'Orden de compra' || h.allow_po));
@@ -1886,6 +1889,9 @@ async function viewContabilidad(h) {
         <div><span>Turismo ${fin.taxes.tourism_pct}%</span><b>${fmt2(fin.taxes.tourism)}</b></div></div>
     </section>` : ''}
     ${paypalPanel(fin.paypal)}
+    ${cacc && cacc.people.length ? `<section class="panel"><div class="sec-head"><h2>Comisiones: lo que debes (todos los meses)</h2><b>${fmt(cacc.total_balance)}</b></div>
+      <p class="hint" style="margin-top:-6px">Cada persona con sus meses (los anteriores a la app incluidos), lo pagado y lo que falta. Registra cada pago aquí y saca su constancia.</p>
+      ${accountCards(cacc)}${me.user.is_owner ? '<a class="btn ghost" href="#/comisiones">Ver todo en Comisiones de reservas →</a>' : ''}</section>` : ''}
     ${comm && comm.people.length ? `<section class="panel"><div class="sec-head"><h2>Comisiones de ${monthName(comm.month)}</h2><b>${fmt(comm.to_pay)} por pagar</b></div>${commissionCards(comm, false)}</section>` : ''}
     ${fin.by_company.length ? `<section class="panel"><h2>Por empresa</h2><ul class="list">${fin.by_company.map((c) => `<li><div class="d">${esc(c.k)}<small>${c.nights} noche${c.nights === 1 ? '' : 's'} · ${c.n} registro${c.n > 1 ? 's' : ''}</small></div><span class="m">${fmt(c.t)}</span><span></span></li>`).join('')}</ul></section>` : ''}
     ${pendingPanel(pending)}
@@ -1926,6 +1932,7 @@ async function viewContabilidad(h) {
   bindVoid(h);
   bindPaypal(fin.paypal);
   if (comm) bindCommissionCards(comm, () => viewContabilidad(h));
+  if (cacc) bindAccountCards(cacc, () => viewContabilidad(h));
   $('csv').onclick = () => {
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = [['Hotel', 'Fecha', 'Hora', 'Concepto', 'Habitación', 'Noches', 'Horas', 'Forma de pago', 'Orden de compra', 'Monto', 'Registrado por', 'Estado', 'Motivo anulación']]
@@ -2427,7 +2434,7 @@ async function viewComisiones() {
       <div><span>Por pagar</span><b>${fmt(d.to_pay)}</b></div>
       <div><span>Reservas</span><b>${d.people.reduce((a, p) => a + p.count, 0)}</b></div>
     </div><p class="hint">Gana comisión quien registra en la app cada reserva y cada extensión, por cada noche. Las canceladas o anuladas no cuentan. Solo gerencia y contabilidad ven esto.</p></section>
-    <section class="panel"><h2>Saldo por persona (todos los meses)</h2>
+    <section class="panel"><h2>Lo que debes por persona (todos los meses)</h2>
       <div class="kpis"><div><span>Total que debes</span><b>${fmt(acc.total_balance)}</b></div></div>
       <p class="hint">Lo ganado en la app más las deudas de meses anteriores, menos los pagos registrados. Cada pago queda guardado con fecha, forma de pago y nota, y puedes sacar su constancia para firmar.</p>
       ${accountCards(acc)}</section>
