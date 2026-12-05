@@ -224,7 +224,8 @@ on('GET', '/api/users', async ({ env, user }) => {
   requireOwner(user);
   const { results: users } = await env.DB.prepare('SELECT id, email, name, is_owner, active, telegram_chat_id, created_at FROM users WHERE deleted_at IS NULL ORDER BY active DESC, name').all();
   const { results: ms } = await env.DB.prepare('SELECT * FROM memberships').all();
-  return json(users.map((u) => ({ ...u, memberships: ms.filter((m) => m.user_id === u.id) })));
+  const { results: es } = await env.DB.prepare('SELECT event_id, user_id FROM event_staff').all();
+  return json(users.map((u) => ({ ...u, memberships: ms.filter((m) => m.user_id === u.id), events: es.filter((e) => e.user_id === u.id).map((e) => e.event_id) })));
 });
 on('POST', '/api/users', async ({ req, env, user }) => {
   requireOwner(user);
@@ -236,6 +237,7 @@ on('POST', '/api/users', async ({ req, env, user }) => {
   if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) throw bad('Ya existe un usuario con ese correo.');
   const r = await env.DB.prepare('INSERT INTO users (email, name, is_owner, active, created_at) VALUES (?,?,0,1,?)').bind(email, name, Date.now()).run();
   await setMemberships(env, r.meta.last_row_id, b.memberships);
+  if (Array.isArray(b.events)) await setEventStaff(env, r.meta.last_row_id, b.events);
   await audit(env, user, 'usuario_creado', 'user', r.meta.last_row_id, { email });
   return json({ ok: true, id: r.meta.last_row_id });
 });
@@ -253,10 +255,20 @@ on('PATCH', '/api/users/:id', async ({ req, env, user, p }) => {
     if (!b.active) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
   }
   if (b.memberships !== undefined) await setMemberships(env, id, b.memberships);
+  if (Array.isArray(b.events)) await setEventStaff(env, id, b.events);
   await audit(env, user, 'usuario_editado', 'user', id, b);
   return json({ ok: true });
 });
 
+// Personal de eventos: en qué eventos trabaja la puerta (no le da acceso a ningún hotel)
+async function setEventStaff(env, userId, ids) {
+  await env.DB.prepare('DELETE FROM event_staff WHERE user_id = ?').bind(userId).run();
+  for (const id of ids.slice(0, 100)) {
+    if (await env.DB.prepare('SELECT 1 FROM events WHERE id = ?').bind(Number(id)).first()) {
+      await env.DB.prepare('INSERT OR IGNORE INTO event_staff (event_id, user_id) VALUES (?,?)').bind(Number(id), userId).run();
+    }
+  }
+}
 async function setMemberships(env, userId, list) {
   const hotels = new Set((await allHotels(env)).map((h) => h.id));
   await env.DB.prepare('DELETE FROM memberships WHERE user_id = ?').bind(userId).run();

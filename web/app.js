@@ -2259,9 +2259,10 @@ function guestsSheet(ev) {
   });
 }
 async function staffSheet(ev) {
-  const users = (await api('GET', '/api/users')).filter((u) => u.active && !u.is_owner);
+  // Solo personal de eventos (sin acceso a hoteles)
+  const users = (await api('GET', '/api/users')).filter((u) => u.active && !u.is_owner && !u.memberships.length);
   sheet(`<h3>Quién trabaja la puerta</h3>
-    <p class="hint">Estas personas solo ven este evento: buscan al invitado y marcan que entró. No pueden cambiar la lista. Si alguien no aparece, créalo en <b>Equipo</b> sin ningún hotel.</p>
+    <p class="hint">Estas personas solo ven este evento: buscan al invitado y marcan que entró. No pueden cambiar la lista. Aquí solo salen los perfiles de <b>Solo eventos</b>: créalos en <b>Equipo → + Agregar usuario → Solo eventos</b>.</p>
     ${users.length ? `<ul class="list">${users.map((u) => `<li><label class="check"><input type="checkbox" value="${u.id}" ${ev.staff?.includes(u.id) ? 'checked' : ''}> ${esc(u.name)} <small>${esc(u.email)}</small></label></li>`).join('')}</ul>` : '<p class="hint">No hay usuarios todavía.</p>'}
     <div class="err" id="err"></div>
     <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar</button></div>`, () => {
@@ -2590,15 +2591,15 @@ async function viewComisiones() {
 }
 
 async function viewUsuarios() {
-  const users = await api('GET', '/api/users');
+  const [users, EV] = await Promise.all([api('GET', '/api/users'), api('GET', '/api/events').catch(() => [])]);
   const H = me.hotels;
-  const desc = (u) => (u.is_owner ? 'Dueño · todos los hoteles' : H.map((h) => {
+  const desc = (u) => (u.is_owner ? 'Dueño · todos los hoteles' : [...H.map((h) => {
     const r = u.memberships.filter((m) => m.hotel_id === h.id).map((m) => roleLabel[m.role]);
     return r.length ? `${h.name}: ${r.join(', ')}` : '';
-  }).filter(Boolean).join(' · ') || 'Sin roles');
+  }), (u.events || []).length ? `Eventos: ${EV.filter((e) => u.events.includes(e.id)).map((e) => e.name).join(', ')}` : ''].filter(Boolean).join(' · ') || 'Sin roles');
   app.innerHTML = header({ global: true, view: '#/usuarios', title: 'Gerencia' }) + `
     <div class="sec-head"><h1>Equipo</h1><button class="btn" id="add">+ Agregar usuario</button></div>
-    <p class="hint">Cada persona entra con su correo y solo ve lo que su rol necesita: <b>Recepción y reservas</b> registra entradas y cobros; <b>Limpieza</b> ve qué limpiar y reporta problemas con foto; <b>Contabilidad</b> ve la caja y las finanzas de su hotel. El panel Global es solo para gerencia.</p>
+    <p class="hint">Cada persona entra con su correo y solo ve lo que su rol necesita: <b>Recepción y reservas</b> registra entradas y cobros; <b>Limpieza</b> ve qué limpiar y reporta problemas con foto; <b>Contabilidad</b> ve la caja y las finanzas de su hotel; <b>Solo eventos</b> solo ve la lista de invitados de sus eventos. El panel Global es solo para gerencia.</p>
     <section class="panel"><ul class="list">${users.map((u) => `
       <li><div class="d"><b>${esc(u.name)}</b> ${u.active ? '' : '<span class="tag t-bad">Desactivado</span>'}<small>${esc(u.email)}<br>${esc(desc(u))}</small></div><span></span>
       <button class="mini" data-edit="${u.id}">Editar</button></li>`).join('')}</ul></section>`;
@@ -2607,13 +2608,19 @@ async function viewUsuarios() {
 
   function userSheet(u) {
     const has = (h, r) => !!u?.memberships.some((m) => m.hotel_id === h && m.role === r);
+    const isEventsOnly = u ? !u.is_owner && !u.memberships.length && (u.events || []).length > 0 : false;
     sheet(`<h3>${u ? 'Editar usuario' : 'Nuevo usuario'}</h3>
       <label>Nombre<input id="u-n" value="${esc(u?.name || '')}" autocomplete="off"></label>
       <label>Correo<input id="u-e" type="email" value="${esc(u?.email || '')}" ${u ? 'disabled' : ''}></label>
-      ${u?.is_owner ? '<p class="hint">Gerencia: acceso total a todos los hoteles.</p>' : ''}
+      ${u?.is_owner ? '<p class="hint">Gerencia: acceso total a todos los hoteles.</p>' : `
+      <div class="seg" role="group" aria-label="Tipo de perfil"><button type="button" data-kind="hotel" aria-pressed="${!isEventsOnly}">Hoteles</button><button type="button" data-kind="eventos" aria-pressed="${isEventsOnly}">Solo eventos</button></div>
+      <div id="u-ev" ${isEventsOnly ? '' : 'hidden'}><p class="hint"><b>Personal de eventos:</b> solo ve los eventos que marques aquí (buscar invitados y marcar quién entró). No ve habitaciones, caja ni nada de los hoteles.</p>
+        ${EV.length ? `<fieldset class="panel" style="padding:10px 12px;gap:6px"><legend class="eyebrow">Eventos</legend>${EV.map((e) => `<label class="check"><input type="checkbox" data-ev="${e.id}" ${(u?.events || []).includes(e.id) ? 'checked' : ''}> ${esc(e.name)}</label>`).join('')}</fieldset>` : '<p class="hint">No hay eventos creados.</p>'}</div>`}
+      <div id="u-ho" ${isEventsOnly ? 'hidden' : ''}>
       ${u?.is_owner ? '' : H.map((h) => `<fieldset class="panel" style="padding:10px 12px;gap:6px"><legend class="eyebrow">${esc(h.name)}</legend>
         ${Object.entries(roleLabel).map(([r, l]) => `<label class="check"><input type="checkbox" data-h="${h.id}" data-r="${r}" ${has(h.id, r) ? 'checked' : ''}> ${l}</label>`).join('')}</fieldset>`).join('')}
       ${u?.is_owner ? '' : '<p class="hint">Administración incluye todos los roles de ese hotel.</p>'}
+      </div>
       ${u ? `<label>Chat de Telegram (opcional)<input id="u-t" value="${esc(u.telegram_chat_id || '')}" inputmode="numeric" placeholder="Para avisos por Telegram"></label>` : ''}
       <div class="err" id="err"></div>
       <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">${u ? 'Guardar' : 'Crear usuario'}</button></div>
@@ -2623,7 +2630,13 @@ async function viewUsuarios() {
         <p class="hint">Desactivar le quita el acceso, pero lo puedes reactivar. Eliminar lo quita del equipo para siempre; su nombre se conserva en el historial de cobros.</p>` : ''}
       ${u?.is_owner ? '<p class="hint">Es de gerencia. Para quitarle el acceso, primero hay que sacar su correo de OWNER_EMAIL en GitHub.</p>' : ''}`, () => {
       $('c').onclick = closeSheet;
-      const ms = () => [...document.querySelectorAll('[data-h]:checked')].map((x) => ({ hotel_id: x.dataset.h, role: x.dataset.r }));
+      let kind = isEventsOnly ? 'eventos' : 'hotel';
+      $('sheetHost').querySelectorAll('[data-kind]').forEach((bt) => {
+        bt.onclick = () => { kind = bt.dataset.kind; $('sheetHost').querySelectorAll('[data-kind]').forEach((x) => x.setAttribute('aria-pressed', x === bt)); $('u-ev').hidden = kind !== 'eventos'; $('u-ho').hidden = kind === 'eventos'; };
+      });
+      // "Solo eventos" le quita todo acceso a hoteles; "Hoteles" le quita los eventos
+      const ms = () => (kind === 'eventos' ? [] : [...document.querySelectorAll('[data-h]:checked')].map((x) => ({ hotel_id: x.dataset.h, role: x.dataset.r })));
+      const evs = () => (kind === 'eventos' ? [...document.querySelectorAll('[data-ev]:checked')].map((x) => +x.dataset.ev) : []);
       if ($('acc')) $('acc').onclick = () => accessCodeSheet(u);
       if ($('del')) $('del').onclick = (e) => {
         const b = e.target;
@@ -2631,12 +2644,13 @@ async function viewUsuarios() {
         act(b, () => api('DELETE', `/api/users/${u.id}`), `${u.name} eliminado`);
       };
       $('ok').onclick = async (e) => {
-        if (u) return act(e.target, () => api('PATCH', `/api/users/${u.id}`, { name: $('u-n').value, telegram_chat_id: $('u-t').value, ...(u.is_owner ? {} : { memberships: ms() }) }), 'Usuario actualizado');
+        if (!u?.is_owner && kind === 'eventos' && !evs().length) { $('err').textContent = 'Marca al menos un evento.'; return; }
+        if (u) return act(e.target, () => api('PATCH', `/api/users/${u.id}`, { name: $('u-n').value, telegram_chat_id: $('u-t').value, ...(u.is_owner ? {} : { memberships: ms(), events: evs() }) }), 'Usuario actualizado');
         // Usuario nuevo: crearlo y mostrar su código de acceso de una vez
         e.target.disabled = true; $('err').textContent = '';
         try {
           const name = $('u-n').value;
-          const r = await api('POST', '/api/users', { name, email: $('u-e').value, memberships: ms() });
+          const r = await api('POST', '/api/users', { name, email: $('u-e').value, memberships: ms(), events: evs() });
           await accessCodeSheet({ id: r.id, name, email: $('u-e').value.trim().toLowerCase() }, true);
         } catch (x) { $('err').textContent = x.message; e.target.disabled = false; }
       };
