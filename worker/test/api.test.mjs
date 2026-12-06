@@ -918,7 +918,7 @@ test('eventos: lista de invitados y marcar quién entró', async () => {
   assert.equal(cu.status, 200);
   const door = await login('puerta@example.com');
   const evs = await api('GET', '/api/events', { token: owner });
-  assert.equal(evs.data.find((e) => e.name === 'Rave Abelardo').guests, 158);
+  assert.equal(evs.data.find((e) => e.name === 'Rave Abelardo').guests, 160);
   const ne = await api('POST', '/api/events', { token: owner, body: { name: 'Evento de prueba' } });
   const rave = { id: ne.data.id };
   assert.equal((await api('GET', `/api/events/${rave.id}`, { token: door })).status, 403);
