@@ -448,72 +448,182 @@ const delta = (d, prev) => (d === null
   ? `<span class="chg flat">${prev ? '' : 'Sin datos del período anterior'}</span>`
   : `<span class="chg ${d > 0 ? 'up' : d < 0 ? 'down' : 'flat'}">${d > 0 ? '▲' : d < 0 ? '▼' : '='} ${Math.abs(d)}%</span>`);
 
+// ================= FINANZAS (gerencia): reporte mensual =================
+const WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const PAY_COLOR = { Efectivo: 'var(--free-dot)', Tarjeta: 'var(--cleaning-dot)', Transferencia: 'var(--brass)', PayPal: 'var(--paypal)', 'Orden de compra': 'var(--block-dot)' };
+const finState = { day: null, metric: 'ingresos' };
+const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
+const lastDay = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).getUTCDate(); };
+function mergeBy(lists, key = 'k') {
+  const m = new Map();
+  for (const l of lists) for (const r of l || []) {
+    const o = m.get(r[key]) || { ...r, t: 0, n: 0, nights: 0 };
+    o.t += r.t || 0; o.n += r.n || 0; o.nights += r.nights || 0;
+    if (r.oldest && (!o.oldest || r.oldest < o.oldest)) o.oldest = r.oldest;
+    m.set(r[key], o);
+  }
+  return [...m.values()].sort((a, b) => b.t - a.t);
+}
+const barList = (rows, { total, color, sub, fmtV = fmt } = {}) => {
+  const max = Math.max(1, ...rows.map((r) => r.t));
+  return `<ul class="blist">${rows.map((r) => `<li><div class="bl-top"><span class="bl-k">${color ? `<i style="background:${color(r)}"></i>` : ''}${esc(r.k)}</span>
+    <span class="bl-v">${fmtV(r.t)}${total ? ` <small>${pct(r.t, total)}%</small>` : ''}</span></div>
+    <div class="bl-bar"><span style="width:${(r.t / max) * 100}%;${color ? `background:${color(r)}` : ''}"></span></div>${sub ? `<small class="bl-sub">${sub(r)}</small>` : ''}</li>`).join('')}</ul>`;
+};
 async function viewFinanzas() {
-  const pk = LS.get('ch-period', 'mes');
-  const [from, to] = periodRange(pk);
-  const f = await api('GET', `/api/finance/compare?from=${from}&to=${to}`);
-  const max = Math.max(1, ...f.hotels.map((h) => h.total));
-  const color = (i) => HOTEL_COLOR[i % HOTEL_COLOR.length];
-  const rangeTxt = from === to ? hnDay(parseD(from)) : `${parseD(from).getUTCDate()} ${MONTHS[parseD(from).getUTCMonth()]} – ${parseD(to).getUTCDate()} ${MONTHS[parseD(to).getUTCMonth()]} ${parseD(to).getUTCFullYear()}`;
-
-  // Tendencia: por día (hasta 31 días) o por mes
-  const daily = f.days <= 31;
-  const keys = [];
-  if (daily) for (let d = from; d <= to; d = addDays(d, 1)) keys.push(d);
-  else { for (let m = from.slice(0, 7); m <= to.slice(0, 7);) { keys.push(m); const [y, mo] = m.split('-').map(Number); m = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; } }
-  const val = (h, k) => h.by_day.filter((r) => (daily ? r.d === k : r.d.slice(0, 7) === k)).reduce((a, r) => a + r.t, 0);
-  const tmax = Math.max(1, ...keys.map((k) => Math.max(...f.hotels.map((h) => val(h, k)))));
-  const showTrend = keys.length > 1;
-  const label = (k, i) => (daily ? (keys.length > 10 && i % Math.ceil(keys.length / 8) !== 0 ? '' : String(parseD(k).getUTCDate())) : MONTHS[Number(k.slice(5)) - 1]);
-  const payColors = { Efectivo: 'var(--free)', Tarjeta: 'var(--cleaning)', Transferencia: 'var(--brass)', PayPal: 'var(--paypal)', 'Orden de compra': 'var(--block)' };
-  const kindLabel = { hospedaje: 'Por noche', hora: 'Por hora', extra: 'Extras', abono: 'Pagos de pendientes' };
+  const today = hnDate();
+  const curM = today.slice(0, 7);
+  let month = LS.get('ch-fin-month', curM);
+  if (month > curM) month = curM;
+  const hsel = LS.get('ch-fin-hotel', 'all');
+  const from = `${month}-01`;
+  const full = `${month}-${String(lastDay(month)).padStart(2, '0')}`;
+  const to = month === curM ? today : full;
+  const days = +to.slice(8, 10);
+  // Se compara con los mismos días del mes anterior
+  const pm = shiftMonth(month, -1);
+  const pto = `${pm}-${String(Math.min(days, lastDay(pm))).padStart(2, '0')}`;
+  const f = await api('GET', `/api/finance/compare?from=${from}&to=${to}&pfrom=${pm}-01&pto=${pto}`);
+  const allH = f.hotels.map((h, i) => ({ ...h, color: HOTEL_COLOR[i % HOTEL_COLOR.length] }));
+  const H = hsel === 'all' ? allH : allH.filter((h) => h.id === hsel);
+  const sum = (k) => H.reduce((a, h) => a + (h[k] || 0), 0);
+  const total = sum('total'), prev = sum('prev_total');
+  const dlt = prev ? Math.round(((total - prev) / prev) * 100) : null;
+  const rooms = sum('rooms');
+  const occN = sum('occupied_nights');
+  const occ = pct(occN, rooms * days);
+  const soldLodging = H.reduce((a, h) => a + (h.avg_night || 0) * (h.sold_nights || 0), 0);
+  const soldN = sum('sold_nights');
+  const adr = soldN ? soldLodging / soldN : 0;
+  const revpar = rooms ? soldLodging / (rooms * days) : 0;
+  const pending = sum('pending_balance');
+  const soldAll = sum('sold_all');
+  const byPay = mergeBy(H.map((h) => h.by_pay));
+  const payTotal = byPay.reduce((a, r) => a + r.t, 0);
+  const byType = mergeBy(H.map((h) => h.by_type));
+  const byCompany = mergeBy(H.map((h) => h.by_company));
+  const recv = mergeBy(H.map((h) => h.receivables));
+  const top = mergeBy(H.map((h) => h.top_clients)).slice(0, 8);
+  const byUser = mergeBy(H.map((h) => h.by_user));
+  const taxes = H.reduce((a, h) => (h.taxes ? { base: a.base + h.taxes.base, isv: a.isv + h.taxes.isv, tourism: a.tourism + h.taxes.tourism } : a), { base: 0, isv: 0, tourism: 0 });
+  const kinds = mergeBy(H.map((h) => h.by_kind));
+  const hourly = sum('hourly_stays');
+  const comm = sum('commissions');
+  const pp = H.reduce((a, h) => ({ usd: a.usd + (h.paypal?.usd || 0), l: a.l + (h.paypal?.lempiras || 0) }), { usd: 0, l: 0 });
+  // Serie diaria del mes completo (los días que faltan quedan vacíos)
+  const dates = []; for (let d = from; d <= full; d = addDays(d, 1)) dates.push(d);
+  const dayVal = (h, d) => h.by_day.find((r) => r.d === d)?.t || 0;
+  const dayOcc = (h, d) => h.occupancy_by_day?.find((r) => r.d === d)?.rooms || 0;
+  const series = dates.map((d) => ({ d, future: d > to, per: H.map((h) => ({ h, t: dayVal(h, d), occ: dayOcc(h, d) })) }));
+  series.forEach((s) => { s.t = s.per.reduce((a, p) => a + p.t, 0); s.occ = s.per.reduce((a, p) => a + p.occ, 0); s.occPct = pct(s.occ, rooms); });
+  const best = series.filter((s) => !s.future).reduce((a, s) => (s.t > (a?.t || 0) ? s : a), null);
+  const wk = WEEKDAYS.map((k, i) => { const ss = series.filter((s) => !s.future && parseD(s.d).getUTCDay() === i); return { k, t: ss.length ? ss.reduce((a, s) => a + s.t, 0) / ss.length : 0, n: ss.length, occ: ss.length ? ss.reduce((a, s) => a + s.occPct, 0) / ss.length : 0 }; });
+  const wkOrder = [1, 2, 3, 4, 5, 6, 0].map((i) => wk[i]);
+  if (finState.day && (finState.day < from || finState.day > full)) finState.day = null;
+  const kpi = (label, value, sub = '') => `<div class="kpi"><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  const dpill = dlt === null ? '' : `<span class="pill ${dlt >= 0 ? 'up' : 'down'}">${dlt >= 0 ? '▲' : '▼'} ${Math.abs(dlt)}%</span>`;
+  const monthTxt = monthName(month).replace(/^./, (c) => c.toUpperCase());
+  const partial = month === curM && to !== full;
 
   app.innerHTML = header({ global: true, view: '#/finanzas', title: 'Gerencia' }) + `
-    <a class="btn ghost" href="#/comisiones" style="margin-bottom:10px">Comisiones de reservas →</a>
-    <div class="seg period" role="group" aria-label="Período">${PERIODS.map(([k, l]) => `<button aria-pressed="${pk === k}" data-period="${k}">${l}</button>`).join('')}</div>
-    <section class="panel hero">
-      <span class="eyebrow">Total de los hoteles · ${esc(rangeTxt)}</span>
-      <b class="big">${fmt(f.total)}</b>
-      <p class="hint">${delta(f.delta_pct, f.prev_total)} ${f.delta_pct !== null ? `vs. ${fmt(f.prev_total)} en los ${f.days} día${f.days > 1 ? 's' : ''} anteriores` : ''}</p>
-      <div class="compare">${f.hotels.map((h, i) => `
-        <div class="cmp-row"><span class="cmp-name"><i style="background:${color(i)}"></i>${esc(h.name.replace('Hostal ', ''))}</span>
-          <div class="cmp-bar"><span style="width:${(h.total / max) * 100}%;background:${color(i)}"></span></div>
-          <span class="cmp-val">${fmt(h.total)} <small>${h.share_pct}%</small></span></div>`).join('')}
-      </div>
+    <div class="fin-top">
+      <div class="mnav"><button class="icon-btn" id="mprev" aria-label="Mes anterior">‹</button><b>${monthTxt}</b><button class="icon-btn" id="mnext" aria-label="Mes siguiente" ${month >= curM ? 'disabled' : ''}>›</button></div>
+      <div class="seg" role="group" aria-label="Hotel"><button data-fh="all" aria-pressed="${hsel === 'all'}">Todos</button>${allH.map((h) => `<button data-fh="${h.id}" aria-pressed="${hsel === h.id}">${esc(h.name.replace('Hostal ', ''))}</button>`).join('')}</div>
+    </div>
+
+    <section class="panel fin-hero">
+      <span class="eyebrow">Ingresos cobrados${partial ? ` · al ${parseD(to).getUTCDate()} de ${MONTHS_LONG[+month.slice(5) - 1]}` : ''}</span>
+      <div class="fh-row"><b class="big">${fmt(total)}</b>${dpill}</div>
+      <p class="hint">${prev ? `${fmt(prev)} en los mismos días de ${monthName(pm)}` : `Sin datos de ${monthName(pm)} para comparar`}</p>
+      ${hsel === 'all' && allH.length > 1 ? `<div class="share">${allH.map((h) => `<span style="flex:${Math.max(h.total, 0.0001)};background:${h.color}" title="${esc(h.name)}"></span>`).join('')}</div>
+        <div class="legend">${allH.map((h) => `<span style="--c:${h.color}">${esc(h.name.replace('Hostal ', ''))} <b>${fmt(h.total)}</b> · ${h.share_pct}%</span>`).join('')}</div>` : ''}
     </section>
-    ${showTrend ? `<section class="panel">
-      <div class="sec-head"><h2>${daily ? 'Ingresos por día' : 'Ingresos por mes'}</h2>
-        <div class="legend">${f.hotels.map((h, i) => `<span style="--c:${color(i)}">${esc(h.name.replace('Hostal ', ''))}</span>`).join('')}</div></div>
-      <div class="trend" style="--n:${keys.length}">${keys.map((k, i) => `<div class="tcol" title="${k}">
-        <div class="tbars">${f.hotels.map((h, j) => `<span style="height:${(val(h, k) / tmax) * 100}%;background:${color(j)}"></span>`).join('')}</div>
-        <span class="tl ${daily && k === hnDate() ? 'now' : ''}">${label(k, i)}</span></div>`).join('')}</div>
-    </section>` : ''}
-    <section class="hotels">${f.hotels.map((h, i) => {
-      const payTotal = h.by_pay.reduce((a, p) => a + p.t, 0) || 1;
-      return `<article class="panel">
-        <div class="sec-head"><h2><i class="hdot" style="background:${color(i)}"></i>${esc(h.name)}</h2>${delta(h.delta_pct, h.prev_total)}</div>
-        <b class="big">${fmt(h.total)}</b>
-        <div class="kpis">
-          <div><span>Noches vendidas</span><b>${h.nights}</b></div>
-          <div><span>Precio prom. noche</span><b>${h.avg_night ? fmt(Math.round(h.avg_night)) : '–'}</b></div>
-          <div><span>Ocupación</span><b>${h.occupancy_pct}%</b></div>
-          <div><span>Promedio diario</span><b>${fmt(Math.round(h.avg_day))}</b></div>
-          <div><span>Por cobrar (hoy)</span><b>${fmt(h.pending_balance)}</b></div>
-        </div>
-        ${h.by_pay.length ? `<div class="stack">
-          <span class="eyebrow">Por forma de pago</span>
-          <div class="stackbar">${h.by_pay.map((p) => `<span style="width:${(p.t / payTotal) * 100}%;background:${payColors[p.k] || 'var(--muted)'}"></span>`).join('')}</div>
-          <div class="legend">${h.by_pay.sort((a, b) => b.t - a.t).map((p) => `<span style="--c:${payColors[p.k] || 'var(--muted)'}">${esc(p.k)} ${fmt(p.t)}</span>`).join('')}</div>
-        </div>` : '<p class="empty">Sin ingresos en este período.</p>'}
-        ${h.taxes ? `<p class="hint">Incluye ISV ${fmt(h.taxes.isv)} y Turismo ${fmt(h.taxes.tourism)} · venta sin impuestos ${fmt(h.taxes.base)}</p>` : ''}
-        ${h.by_company?.length ? `<div class="legend plain">${h.by_company.map((c) => `<span>${esc(c.k)}: <b>${fmt(c.t)}</b></span>`).join('')}</div>` : ''}
-        ${h.by_kind.length ? `<div class="legend plain">${h.by_kind.map((k) => `<span>${kindLabel[k.k] || k.k}: <b>${fmt(k.t)}</b></span>`).join('')}</div>` : ''}
-        ${h.by_user.length ? `<details><summary>Por quién registró</summary><ul class="list">${h.by_user.map((u) => `<li><div class="d">${esc(u.k)}<small>${u.n} cobro${u.n > 1 ? 's' : ''}</small></div><span class="m">${fmt(u.t)}</span><span></span></li>`).join('')}</ul></details>` : ''}
-        <a class="btn ghost" href="#/hotel/${h.id}/contabilidad">Ver movimientos de ${esc(h.name.replace('Hostal ', ''))}</a>
-      </article>`;
-    }).join('')}</section>
-    <p class="hint">Los ingresos son dinero recibido: lo que quedó pendiente se suma el día en que se paga. La ocupación usa las noches vendidas (pagadas o pendientes) sobre las disponibles. Los montos anulados no cuentan.</p>`;
-  app.querySelectorAll('[data-period]').forEach((b) => { b.onclick = () => { LS.set('ch-period', b.dataset.period); render(); }; });
+
+    <div class="kgrid">
+      ${kpi('Ocupación', `${occ}%`, `${occN} de ${rooms * days} noches-habitación`)}
+      ${kpi('Tarifa promedio', adr ? fmt(Math.round(adr)) : '–', `${soldN} noche${soldN === 1 ? '' : 's'} vendida${soldN === 1 ? '' : 's'}`)}
+      ${kpi('Ingreso por habitación', fmt(Math.round(revpar)), 'por noche disponible (RevPAR)')}
+      ${kpi('Promedio diario', fmt(Math.round(total / days)), `${days} día${days === 1 ? '' : 's'}`)}
+      ${kpi('Vendido en el mes', fmt(soldAll), 'cobrado + a crédito')}
+      ${kpi('Por cobrar hoy', fmt(pending), `<a href="#fin-recv">ver detalle</a>`)}
+    </div>
+
+    <section class="panel">
+      <div class="sec-head"><h2>Día a día</h2>
+        <div class="seg mini-seg" role="group"><button data-fm="ingresos" aria-pressed="${finState.metric === 'ingresos'}">Ingresos</button><button data-fm="ocupacion" aria-pressed="${finState.metric === 'ocupacion'}">Ocupación</button></div></div>
+      <div class="fchart" id="fchart" style="--n:${series.length}"></div>
+      <div class="fday" id="fday"></div>
+    </section>
+
+    <section class="fgrid">
+      <article class="panel"><h2>Formas de pago</h2>${byPay.length ? barList(byPay, { total: payTotal, color: (r) => PAY_COLOR[r.k] || 'var(--faint)', sub: (r) => `${r.n} cobro${r.n === 1 ? '' : 's'}` }) : '<p class="empty">Sin cobros.</p>'}</article>
+      <article class="panel"><h2>Tipo de habitación</h2>${byType.length ? barList(byType, { total: byType.reduce((a, r) => a + r.t, 0), sub: (r) => `${r.nights} noche${r.nights === 1 ? '' : 's'} · promedio ${fmt(Math.round(r.t / Math.max(1, r.nights)))}` }) : '<p class="empty">Sin noches vendidas.</p>'}
+        ${hourly ? `<p class="hint">Además, ${hourly} estadía${hourly === 1 ? '' : 's'} por hora${kinds.find((k) => k.k === 'hora') ? ` · ${fmt(kinds.find((k) => k.k === 'hora').t)} cobrados` : ''}.</p>` : ''}</article>
+      <article class="panel"><h2>Día de la semana</h2><p class="hint" style="margin-top:-6px">Promedio por día${finState.metric === 'ocupacion' ? ' (ocupación)' : ''}</p>
+        <div class="wk">${(() => { const mx = Math.max(1, ...wkOrder.map((w) => (finState.metric === 'ocupacion' ? w.occ : w.t))); return wkOrder.map((w) => { const v = finState.metric === 'ocupacion' ? w.occ : w.t; return `<div class="wk-c"><span class="wk-v">${finState.metric === 'ocupacion' ? Math.round(v) + '%' : (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v))}</span><div class="wk-b"><span style="height:${(v / mx) * 100}%"></span></div><span class="wk-k">${w.k}</span></div>`; }).join(''); })()}</div></article>
+      <article class="panel"><h2>Mejores clientes</h2>${top.length ? barList(top, { sub: (r) => `${r.co ? 'Empresa · ' : ''}${r.nights ? `${r.nights} noche${r.nights === 1 ? '' : 's'}` : `${r.n} cobro${r.n === 1 ? '' : 's'}`}` }) : '<p class="empty">Sin datos.</p>'}</article>
+    </section>
+
+    <section class="panel" id="fin-recv">
+      <div class="sec-head"><h2>Cuentas por cobrar</h2><b>${fmt(pending)}</b></div>
+      ${recv.length ? `<ul class="list">${recv.map((r) => { const dd = Math.round((parseD(today) - parseD(r.oldest)) / 86400000); return `<li><div class="d"><b>${esc(r.k)}</b><small>${r.n} cargo${r.n === 1 ? '' : 's'} · el más viejo del ${hnShort(parseD(r.oldest))} (${dd} día${dd === 1 ? '' : 's'})</small></div>
+        <span class="m"><b>${fmt(r.t)}</b>${dd > 30 ? ' <span class="tag t-bad">+30 días</span>' : dd > 15 ? ' <span class="tag t-warn">+15 días</span>' : ''}</span></li>`; }).join('')}</ul>` : '<p class="empty">Nadie debe nada. 🎉</p>'}
+      ${byCompany.length ? `<details><summary>Vendido a empresas este mes</summary>${barList(byCompany, { sub: (r) => `${r.nights} noche${r.nights === 1 ? '' : 's'}` })}</details>` : ''}
+    </section>
+
+    <section class="panel">
+      <h2>Impuestos y otros</h2>
+      <ul class="list kv">
+        ${taxes.base ? `<li><div class="d">Venta sin impuestos</div><span class="m">${fmt(Math.round(taxes.base))}</span></li>
+        <li><div class="d">ISV (15%)</div><span class="m">${fmt(Math.round(taxes.isv))}</span></li>
+        <li><div class="d">Impuesto de turismo (4%)</div><span class="m">${fmt(Math.round(taxes.tourism))}</span></li>` : ''}
+        ${pp.l ? `<li><div class="d">PayPal<small>${pp.usd ? `$${pp.usd.toFixed(2)}` : ''}</small></div><span class="m">${fmt(pp.l)}</span></li>` : ''}
+        ${comm ? `<li><div class="d">Comisiones generadas<small><a href="#/comisiones">ver comisiones</a></small></div><span class="m">${fmt(comm)}</span></li>` : ''}
+        ${kinds.find((k) => k.k === 'abono') ? `<li><div class="d">Cobros de cuentas pendientes<small>incluidos en los ingresos</small></div><span class="m">${fmt(kinds.find((k) => k.k === 'abono').t)}</span></li>` : ''}
+      </ul>
+      ${byUser.length ? `<details><summary>Por quién registró</summary>${barList(byUser, { sub: (r) => `${r.n} cobro${r.n === 1 ? '' : 's'}` })}</details>` : ''}
+    </section>
+
+    ${hsel === 'all' && allH.length > 1 ? `<section class="panel"><h2>Comparación de hoteles</h2>
+      <div class="cmp-table" style="--cols:${allH.length}"><div class="ct-h"><span></span>${allH.map((h) => `<span><i class="hdot" style="background:${h.color}"></i>${esc(h.name.replace('Hostal ', ''))}</span>`).join('')}</div>
+      ${[['Ingresos', (h) => fmt(h.total)], ['vs. mes anterior', (h) => (h.delta_pct === null ? '–' : `${h.delta_pct >= 0 ? '+' : ''}${h.delta_pct}%`)], ['Ocupación', (h) => `${h.occupancy_pct_real}%`], ['Tarifa prom.', (h) => (h.avg_night ? fmt(Math.round(h.avg_night)) : '–')], ['Noches vendidas', (h) => h.sold_nights || 0], ['Por cobrar', (h) => fmt(h.pending_balance)]]
+        .map(([l, fn]) => `<div class="ct-r"><span>${l}</span>${allH.map((h) => `<b>${fn(h)}</b>`).join('')}</div>`).join('')}</div></section>` : ''}
+
+    <div class="row fin-foot"><button class="btn ghost" id="csv">Descargar el mes (CSV)</button><a class="btn ghost" href="#/comisiones">Comisiones</a>${H.length === 1 ? `<a class="btn ghost" href="#/hotel/${H[0].id}/contabilidad">Movimientos</a>` : ''}</div>
+    <p class="hint">Ingresos = dinero recibido (lo pendiente cuenta el día que se paga). Ocupación = habitaciones ocupadas cada noche sobre las disponibles. Tarifa promedio y RevPAR usan lo vendido por noche. Montos anulados no cuentan.</p>`;
+
+  const drawChart = () => {
+    const occM = finState.metric === 'ocupacion';
+    const mx = occM ? 100 : Math.max(1, ...series.map((s) => s.t));
+    $('fchart').innerHTML = series.map((s, i) => {
+      const day = +s.d.slice(8, 10);
+      const show = day === 1 || day % 5 === 0 || s.d === today;
+      const bars = occM
+        ? `<span style="height:${s.occPct}%;background:var(--accent)"></span>`
+        : s.per.map((p) => `<span style="height:${(p.t / mx) * 100}%;background:${p.h.color}"></span>`).join('');
+      return `<button class="fc ${s.future ? 'fut' : ''} ${finState.day === s.d ? 'sel' : ''} ${s.d === today ? 'now' : ''}" data-fd="${s.d}" ${s.future ? 'disabled' : ''} aria-label="${s.d}">
+        <div class="fc-bars ${occM ? '' : 'stack'}">${bars}</div><span class="fc-l">${show ? day : ''}</span></button>`;
+    }).join('');
+    $('fchart').querySelectorAll('[data-fd]').forEach((b) => { b.onclick = () => { finState.day = finState.day === b.dataset.fd ? null : b.dataset.fd; drawChart(); }; });
+    const s = series.find((x) => x.d === finState.day);
+    $('fday').innerHTML = s ? `<div class="fday-in"><div><b>${WEEKDAYS[parseD(s.d).getUTCDay()]} ${parseD(s.d).getUTCDate()} de ${MONTHS_LONG[parseD(s.d).getUTCMonth()]}</b>
+        <small>${s.occ} de ${rooms} habitaciones ocupadas (${s.occPct}%)</small></div><b class="fday-t">${fmt(s.t)}</b></div>
+        ${s.per.length > 1 ? `<div class="legend">${s.per.map((p) => `<span style="--c:${p.h.color}">${esc(p.h.name.replace('Hostal ', ''))} ${fmt(p.t)} · ${p.occ} hab.</span>`).join('')}</div>` : ''}`
+      : `<p class="hint">${best ? `Mejor día: <b>${parseD(best.d).getUTCDate()} de ${MONTHS_LONG[parseD(best.d).getUTCMonth()]}</b> con ${fmt(best.t)}. ` : ''}Toca una barra para ver el detalle del día.</p>`;
+  };
+  drawChart();
+  app.querySelectorAll('[data-fm]').forEach((b) => { b.onclick = () => { finState.metric = b.dataset.fm; app.querySelectorAll('[data-fm]').forEach((x) => x.setAttribute('aria-pressed', x === b)); render(); }; });
+  app.querySelectorAll('[data-fh]').forEach((b) => { b.onclick = () => { LS.set('ch-fin-hotel', b.dataset.fh); render(); }; });
+  $('mprev').onclick = () => { LS.set('ch-fin-month', shiftMonth(month, -1)); finState.day = null; render(); };
+  $('mnext').onclick = () => { if (month < curM) { LS.set('ch-fin-month', shiftMonth(month, 1)); finState.day = null; render(); } };
+  $('csv').onclick = () => {
+    const rows = [['Fecha', ...H.map((h) => `Ingresos ${h.name}`), 'Ingresos total', ...H.map((h) => `Habitaciones ocupadas ${h.name}`), 'Ocupación %']];
+    series.filter((s) => !s.future).forEach((s) => rows.push([s.d, ...s.per.map((p) => p.t), s.t, ...s.per.map((p) => p.occ), s.occPct]));
+    rows.push([]); rows.push(['Forma de pago', 'Monto', 'Cobros']); byPay.forEach((r) => rows.push([r.k, r.t, r.n]));
+    rows.push([]); rows.push(['Por cobrar', 'Monto', 'Cargos', 'Desde']); recv.forEach((r) => rows.push([r.k, r.t, r.n, r.oldest]));
+    const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = `finanzas-${month}${hsel === 'all' ? '' : '-' + hsel}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  };
 }
 
 // ================= RECEPCIÓN =================

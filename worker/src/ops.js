@@ -990,7 +990,40 @@ export async function financeReport(env, user, hotelId, from, to) {
        FROM sales s WHERE s.hotel_id = ? AND s.voided_at IS NULL AND s.kind <> 'abono' AND s.company IS NOT NULL AND s.local_date BETWEEN ? AND ?
       GROUP BY s.company ORDER BY t DESC`,
   ).bind(hotelId, from, to).all()).results;
+  // Ocupación noche por noche (estadías por noche que cubren cada fecha) y estadías por hora por día
+  const { results: stz } = await env.DB.prepare(
+    `SELECT kind, check_in_at, due_out_at, checked_out_at FROM stays WHERE hotel_id = ? AND (checkout_mode IS NULL OR checkout_mode <> 'cancelada')
+       AND check_in_at < ? AND COALESCE(checked_out_at, due_out_at) > ?`,
+  ).bind(hotelId, Date.parse(addDays(to, 2) + 'T00:00:00Z'), Date.parse(addDays(from, -1) + 'T00:00:00Z')).all();
+  const occ = {}, hourly = {};
+  for (const st of stz) {
+    const a = localDate(env, st.check_in_at);
+    if (st.kind === 'hora') { if (a >= from && a <= to) hourly[a] = (hourly[a] || 0) + 1; continue; }
+    let end = localDate(env, Math.min(st.checked_out_at || st.due_out_at, st.due_out_at));
+    if (end <= a) end = addDays(a, 1);
+    for (let d = a < from ? from : a; d < end && d <= to; d = addDays(d, 1)) occ[d] = (occ[d] || 0) + 1;
+  }
+  const occupancy_by_day = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) occupancy_by_day.push({ d, rooms: Math.min(occ[d] || 0, rooms.n), hourly: hourly[d] || 0 });
+  const occNights = occupancy_by_day.reduce((x, r) => x + r.rooms, 0);
+  const qq = (sql, ...extra) => env.DB.prepare(sql).bind(hotelId, from, to, ...extra).all().then((r) => r.results);
+  const [byType, topClients, receivables, comm] = await Promise.all([
+    qq(`SELECT COALESCE(s.room_type, 'Sin tipo') AS k, COUNT(*) AS n, COALESCE(SUM(s.amount),0) AS t, COALESCE(SUM(s.nights),0) AS nights ${sold} AND s.kind = 'hospedaje' GROUP BY k ORDER BY t DESC`),
+    qq(`SELECT COALESCE(s.company, st.guest, 'Sin nombre') AS k, CASE WHEN s.company IS NULL THEN 0 ELSE 1 END AS co, COUNT(*) AS n, COALESCE(SUM(s.amount),0) AS t, COALESCE(SUM(s.nights),0) AS nights
+          FROM sales s LEFT JOIN stays st ON st.id = s.stay_id WHERE s.hotel_id = ? AND s.voided_at IS NULL AND s.kind <> 'abono' AND s.local_date BETWEEN ? AND ?
+           AND COALESCE(s.company, st.guest) IS NOT NULL AND COALESCE(s.company, st.guest) NOT LIKE 'Huésped hab.%'
+         GROUP BY k ORDER BY t DESC LIMIT 10`),
+    env.DB.prepare(`SELECT COALESCE(company, 'Particulares') AS k, COUNT(*) AS n, COALESCE(SUM(amount - paid_amount),0) AS t, MIN(local_date) AS oldest
+          FROM sales WHERE hotel_id = ? AND pay = 'Pendiente' AND voided_at IS NULL AND settled_at IS NULL AND amount > paid_amount GROUP BY k ORDER BY t DESC`).bind(hotelId).all().then((r) => r.results),
+    qq(`SELECT COALESCE(SUM(s.commission_amount),0) AS t FROM sales s WHERE s.hotel_id = ? AND s.voided_at IS NULL AND s.commission_amount > 0 AND s.local_date BETWEEN ? AND ?`),
+  ]);
   return {
+    rooms: rooms.n, sold_total: lodgingSold[0].t, sold_nights: lodgingSold[0].nights,
+    occupancy_by_day, occupancy_pct_real: rooms.n ? Math.round((occNights / (rooms.n * days)) * 1000) / 10 : 0,
+    occupied_nights: occNights, hourly_stays: Object.values(hourly).reduce((x, n) => x + n, 0),
+    revpar: rooms.n ? (lodgingSold[0].t / (rooms.n * days)) : 0,
+    by_type: byType, top_clients: topClients, receivables, commissions: comm[0].t,
+    sold_all: (await env.DB.prepare(`SELECT COALESCE(SUM(s.amount),0) AS t ${sold}`).bind(hotelId, from, to).first()).t,
     hotel_id: hotelId, from, to, total: tot[0].t, count: tot[0].n, nights: tot[0].nights,
     avg_day: tot[0].t / days,
     occupancy_nights_pct: rooms.n ? Math.round((tot[0].nights / (rooms.n * days)) * 100) : 0,
@@ -1021,12 +1054,14 @@ async function paypalReport(env, hotelId, from, to) {
  * Análisis financiero comparado (solo gerencia): cuánto generó cada hotel en el período,
  * su parte del total y la variación contra el período anterior de la misma duración.
  */
-export async function compareFinance(env, user, hotels, from, to) {
+export async function compareFinance(env, user, hotels, from, to, pfrom, pto) {
   if (!user.is_owner) throw forbidden('El análisis global es solo para gerencia.');
   if (!isDate(from) || !isDate(to) || from > to) throw bad('Rango de fechas inválido.');
   const len = daysBetween(from, to) + 1;
-  const prevTo = addDays(from, -1);
-  const prevFrom = addDays(from, -len);
+  // Período para comparar: el que pida la pantalla (ej. los mismos días del mes anterior) o el de igual duración justo antes
+  const custom = isDate(pfrom) && isDate(pto) && pfrom <= pto && pto < from;
+  const prevTo = custom ? pto : addDays(from, -1);
+  const prevFrom = custom ? pfrom : addDays(from, -len);
   const out = [];
   for (const h of hotels) {
     const cur = await financeReport(env, user, h.id, from, to);
@@ -1043,6 +1078,9 @@ export async function compareFinance(env, user, hotels, from, to) {
       avg_day: cur.avg_day,
       occupancy_pct: cur.occupancy_nights_pct,
       by_pay: cur.by_pay, by_kind: cur.by_kind, by_day: cur.by_day, by_user: cur.by_user,
+      rooms: cur.rooms, occupancy_by_day: cur.occupancy_by_day, occupancy_pct_real: cur.occupancy_pct_real, occupied_nights: cur.occupied_nights,
+      hourly_stays: cur.hourly_stays, revpar: cur.revpar, by_type: cur.by_type, top_clients: cur.top_clients, receivables: cur.receivables,
+      commissions: cur.commissions, sold_all: cur.sold_all, sold_nights: cur.sold_nights, paypal: { usd: cur.paypal.usd, lempiras: cur.paypal.lempiras },
     });
   }
   const total = out.reduce((a, x) => a + x.total, 0);

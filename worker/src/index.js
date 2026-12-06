@@ -81,7 +81,7 @@ on('GET', '/api/me', async ({ env, user }) => {
   });
 });
 on('GET', '/api/overview', async ({ env, user }) => json(await overview(env, user, hotelsOf(user, await allHotels(env)))));
-on('GET', '/api/finance/compare', async ({ env, user, url }) => json(await compareFinance(env, user, hotelsOf(user, await allHotels(env)), url.searchParams.get('from'), url.searchParams.get('to'))));
+on('GET', '/api/finance/compare', async ({ env, user, url }) => json(await compareFinance(env, user, hotelsOf(user, await allHotels(env)), url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('pfrom'), url.searchParams.get('pto'))));
 
 // ---------- Habitaciones y estadías ----------
 on('GET', '/api/hotels/:hotel/rooms', async ({ env, user, p }) => json(await listRooms(env, user, p.hotel)));
