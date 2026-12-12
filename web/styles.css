@@ -649,3 +649,6 @@ label.check small { color: var(--muted, #8e8e93); }
 .ct-r span { color: var(--muted); }
 .ct-r b, .ct-h span:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
 .fin-foot { flex-wrap: wrap; }
+
+label.inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-top: 4px; }
+label.inline input { min-height: 32px; padding: 2px 8px; font-size: 14px; width: auto; }
