@@ -373,7 +373,13 @@ export default {
       res = await route(req, env, url);
     } catch (e) {
       if (e instanceof HttpError) res = json({ error: e.message }, e.status);
-      else { console.error(e); res = json({ error: 'Ocurrió un error inesperado. Inténtalo de nuevo.' }, 500); }
+      else {
+        console.error(e);
+        // Detalle técnico corto para poder diagnosticar desde una captura de pantalla
+        const detail = `${req.method} ${url.pathname}: ${String(e?.message || e).slice(0, 180)}`;
+        try { await env.DB.prepare('INSERT INTO error_log (ts, detail) VALUES (?, ?)').bind(Date.now(), detail).run(); } catch { /* sin tabla */ }
+        res = json({ error: `Ocurrió un error inesperado. Inténtalo de nuevo. (${detail})` }, 500);
+      }
     }
     const h = new Headers(res.headers);
     for (const [k, v] of Object.entries(ch)) h.set(k, v);
