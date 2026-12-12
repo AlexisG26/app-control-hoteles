@@ -803,11 +803,18 @@ export async function listPending(env, user, hotelId) {
   }
   if (!results.length) return [];
   const ids = results.map((r) => r.id);
-  const { results: pays } = await env.DB.prepare(
-    `SELECT a.id, a.parent_id, a.ts, a.local_date, a.amount, a.pay, a.paid_nights, (a.proof_key IS NOT NULL) AS has_proof, u.name AS by_name
-       FROM sales a LEFT JOIN users u ON u.id = a.created_by
-      WHERE a.parent_id IN (${ids.map(() => '?').join(',')}) AND a.voided_at IS NULL ORDER BY a.ts`,
-  ).bind(...ids).all();
+  // D1 acepta como máximo 100 variables por consulta: se piden los pagos en grupos
+  const pays = [];
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90);
+    const r = await env.DB.prepare(
+      `SELECT a.id, a.parent_id, a.ts, a.local_date, a.amount, a.pay, a.paid_nights, (a.proof_key IS NOT NULL) AS has_proof, u.name AS by_name
+         FROM sales a LEFT JOIN users u ON u.id = a.created_by
+        WHERE a.parent_id IN (${part.map(() => '?').join(',')}) AND a.voided_at IS NULL ORDER BY a.ts`,
+    ).bind(...part).all();
+    pays.push(...r.results);
+  }
+  pays.sort((x, y) => x.ts - y.ts);
   return results.map((s) => ({
     ...s,
     balance: Math.round((s.amount - s.paid_amount) * 100) / 100,

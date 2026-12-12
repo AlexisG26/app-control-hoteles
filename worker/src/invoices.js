@@ -135,8 +135,11 @@ export async function saveInvoices(env, user, hotelId, b) {
   });
   const nums = clean.map((v) => v.number);
   if (new Set(nums).size !== nums.length) throw bad('Hay números de factura repetidos.');
-  const used = await env.DB.prepare(`SELECT number FROM invoices WHERE hotel_id = ? AND number IN (${nums.map(() => '?').join(',')})`).bind(hotelId, ...nums).all();
-  if (used.results.length) throw bad(`Ya existe la factura N.º ${String(used.results[0].number).padStart(6, '0')}. Cambia el primer número.`);
+  for (let i = 0; i < nums.length; i += 90) {
+    const part = nums.slice(i, i + 90);
+    const used = await env.DB.prepare(`SELECT number FROM invoices WHERE hotel_id = ? AND number IN (${part.map(() => '?').join(',')})`).bind(hotelId, ...part).all();
+    if (used.results.length) throw bad(`Ya existe la factura N.º ${String(used.results[0].number).padStart(6, '0')}. Cambia el primer número.`);
+  }
   // El talonario sigue después de la más alta archivada
   await env.DB.prepare('UPDATE hotels SET invoice_next = MAX(COALESCE(invoice_next, 0), ?) WHERE id = ?').bind(Math.max(...nums) + 1, hotelId).run();
   const now = Date.now();
