@@ -278,7 +278,9 @@ function viewLogin() {
       </form>
       <div class="err" id="err"></div>
       ${!API || API.includes('127.0.0.1') ? '<p class="hint">Modo de prueba: la app apunta a una API local.</p>' : ''}
+      ${isStandalone() ? '' : `<button class="btn ghost" type="button" id="getApp">${isIOS() ? 'Instalar en iPhone' : 'Descargar la app (Android / Samsung)'}</button>`}
     </div>`;
+  if ($('getApp')) $('getApp').onclick = installGuide;
   const err = (m) => { $('err').textContent = m; };
   $('f1').onsubmit = async (e) => {
     e.preventDefault(); err('');
@@ -2114,15 +2116,42 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
 function installBanner() {
   if (isStandalone() || LS.get('ch-install-hide', false)) return '';
-  const msg = isIOS() ? 'Instala la app: toca Compartir y luego "Agregar a pantalla de inicio".' : 'Instala la app en este dispositivo para abrirla como cualquier otra.';
-  return `<div class="banner info" id="inst"><span>${msg}</span><span class="row" style="flex:0 0 auto">${!isIOS() ? '<button class="mini primary" id="instBtn">Instalar</button>' : ''}<button class="mini" id="instHide">Ocultar</button></span></div>`;
+  const msg = isIOS() ? 'Instala la app en tu iPhone para abrirla como cualquier otra.' : 'Descarga la app en este teléfono (Samsung / Android) para abrirla como cualquier otra.';
+  return `<div class="banner info" id="inst"><span>${msg}</span><span class="row" style="flex:0 0 auto"><button class="mini primary" id="instBtn">${isIOS() ? 'Cómo instalar' : 'Descargar'}</button><button class="mini" id="instHide">Ocultar</button></span></div>`;
 }
 function bindInstall() {
   if ($('instHide')) $('instHide').onclick = () => { LS.set('ch-install-hide', true); $('inst').remove(); };
-  if ($('instBtn')) $('instBtn').onclick = async () => {
-    if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; }
-    else toast('Usa el menú del navegador: "Instalar app" o "Agregar a pantalla de inicio".');
-  };
+  if ($('instBtn')) $('instBtn').onclick = installGuide;
+}
+// Instalar como aplicación: en Android (Chrome) se instala directo como app; en Samsung Internet y otros, se guía paso a paso.
+const isSamsung = () => /SamsungBrowser/i.test(navigator.userAgent);
+const isInApp = () => /FBAN|FBAV|Instagram|WhatsApp|Line\/|; wv\)/i.test(navigator.userAgent);
+async function installGuide() {
+  if (installEvt) {
+    installEvt.prompt();
+    const r = await installEvt.userChoice;
+    installEvt = null;
+    if (r.outcome === 'accepted') toast('Listo: la app quedó instalada. Búscala como "Hoteles" en tus aplicaciones.');
+    return;
+  }
+  const url = location.origin + location.pathname;
+  const steps = isIOS()
+    ? ['Abre este enlace en <b>Safari</b>.', 'Toca el botón <b>Compartir</b> (cuadro con flecha hacia arriba).', 'Elige <b>"Agregar a pantalla de inicio"</b> y toca <b>Agregar</b>.']
+    : isInApp()
+      ? ['Este enlace se abrió dentro de otra app (WhatsApp, Facebook…). Ahí no se puede instalar.', 'Toca los <b>tres puntos ⋮</b> y elige <b>"Abrir en el navegador"</b> (o copia el enlace y pégalo en <b>Chrome</b>).', 'Ya en Chrome, vuelve a tocar <b>"Descargar la app"</b>.']
+      : isSamsung()
+        ? ['Toca el menú <b>≡</b> (abajo a la derecha).', 'Elige <b>"Agregar página a"</b> → <b>"Pantalla de inicio"</b> (en algunas versiones dice <b>"Instalar"</b> o aparece un ícono ⬇ en la barra de dirección).', 'Toca <b>Agregar</b>. La app "Hoteles" queda en tu pantalla y en tus aplicaciones.']
+        : ['Abre este enlace en <b>Google Chrome</b>.', 'Toca los <b>tres puntos ⋮</b> (arriba a la derecha).', 'Elige <b>"Instalar aplicación"</b> (o "Agregar a pantalla principal" → <b>Instalar</b>).', 'La app "Hoteles" queda instalada como cualquier otra: con su ícono, en el cajón de aplicaciones y sin barra del navegador.'];
+  sheet(`<h3>Descargar la app</h3>
+    <p class="hint">Funciona en Samsung y en cualquier Android (también en iPhone). No ocupa casi espacio y se actualiza sola.</p>
+    <ol class="steps">${steps.map((t) => `<li>${t}</li>`).join('')}</ol>
+    <label>Enlace de la app<input id="appUrl" readonly value="${esc(url)}"></label>
+    <div class="row"><button class="btn ghost" id="copyUrl">Copiar enlace</button>${navigator.share ? '<button class="btn ghost" id="shareUrl">Compartir</button>' : ''}</div>
+    <div class="row"><button class="btn" id="c">Entendido</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('copyUrl').onclick = async () => { try { await navigator.clipboard.writeText(url); toast('Enlace copiado'); } catch { $('appUrl').select(); } };
+    if ($('shareUrl')) $('shareUrl').onclick = () => navigator.share({ title: 'Control de Hoteles', text: 'Instala la app de los hoteles', url }).catch(() => {});
+  });
 }
 
 // ================= AJUSTES =================

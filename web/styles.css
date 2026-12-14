@@ -652,3 +652,5 @@ label.check small { color: var(--muted, #8e8e93); }
 
 label.inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-top: 4px; }
 label.inline input { min-height: 32px; padding: 2px 8px; font-size: 14px; width: auto; }
+
+ol.steps { margin: 4px 0 8px; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
