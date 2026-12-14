@@ -1698,7 +1698,7 @@ const invForPdf = (v) => ({ no: v.number ?? v.no, client: v.legal_name || v.clie
 async function shareInvoices(h, arr, name) {
   const fis = FISCAL[h.id] || FISCAL.prado;
   const pages = []; for (const v of arr) pages.push(await invoiceCanvas(h, invForPdf(v), fis));
-  await sharePdf(await canvasToPdf(pages), name, 'Facturas');
+  await previewPdf(pages, name, arr.length === 1 ? `Factura N.º ${String(arr[0].number ?? arr[0].no).padStart(6, '0')}` : 'Facturas');
 }
 async function invoiceDraftsSheet(h, period) {
   const today = hnDate();
@@ -1722,7 +1722,7 @@ async function invoiceDraftsSheet(h, period) {
         <section class="panel"><ul class="list">${mine.map(([v, i]) => { const r = invoiceRows(v); return `<li><div class="d"><b>N.º ${String(v.number).padStart(6, '0')} · ${esc(r[0].desc)}</b>
           <small>${esc(r[1].desc)} · ${fmt(v.price)} por noche${v.po ? ' · O.C. ' + esc(v.po) : ''}</small><small>${esc(v.guests.join(', '))}</small>
           ${v.kind !== 'hora' ? `<label class="inline">Hasta <input type="date" data-invto="${i}" value="${v.to}" min="${addDays(v.from, 1)}"></label>` : ''}</div>
-          <span class="m">${fmt(v.total)}</span><button class="mini primary" data-inv="${i}">PDF</button></li>`; }).join('')}</ul></section>`;
+          <span class="m">${fmt(v.total)}</span><button class="mini primary" data-inv="${i}">Ver</button></li>`; }).join('')}</ul></section>`;
       }).join('')
         + `<p class="hint">${invs.length} factura${invs.length === 1 ? '' : 's'} · Total a crédito: <b>${fmt(invs.reduce((a, v) => a + v.total, 0))}</b></p>
         <button class="btn" id="save">${icon('doc')} Archivar todas y sacar el PDF</button>` : '<p class="hint">Ninguna empresa tiene cuentas pendientes en ese periodo.</p>'}
@@ -1760,7 +1760,7 @@ function invoiceActions(h, v) {
   sheet(`<h3>Factura N.º ${String(v.number).padStart(6, '0')}</h3><p><b>${esc(v.client)}</b>${v.guest ? ' · ' + esc(v.guest) : ''}${v.po ? ' · O.C. ' + esc(v.po) : ''}</p>
     <p class="hint">${ddmmyy(v.period_from)} al ${ddmmyy(v.period_to)} · ${fmt(v.total)} · archivada ${hnShort(v.created_at)}${v.created_by_name ? ' por ' + esc(v.created_by_name) : ''}</p>
     <ul class="list">${invoiceRows({ ...v, from: v.period_from, to: v.period_to }).filter((r) => r.desc).map((r) => `<li><div class="d"><small>${esc(r.desc)}</small></div><span class="m">${r.total != null ? fmt(r.total) : ''}</span></li>`).join('')}</ul>
-    <button class="btn" id="pdf">${icon('doc')} Ver o compartir PDF</button>
+    <button class="btn" id="pdf">${icon('doc')} Ver factura (PDF)</button>
     ${me.user.is_owner ? '<button class="btn ghost" id="del">Borrar del archivo</button>' : ''}
     <div class="err" id="err"></div><div class="row"><button class="btn ghost" id="c">Cerrar</button></div>`, () => {
     $('c').onclick = closeSheet;
@@ -1870,6 +1870,30 @@ async function invoiceCanvas(h, v, fis) {
   text('Generado desde Control de Hoteles · no sustituye la factura del talonario autorizado', R, 279.4 - 6.3, { size: 6.4, color: MUT, align: 'right' });
   return c;
 }
+// Vista previa del PDF antes de enviarlo: muestra las páginas y deja Enviar o Descargar sin tener que compartir primero.
+async function previewPdf(canvases, name, title) {
+  const list = [].concat(canvases);
+  const blob = await canvasToPdf(list);
+  const imgs = list.map((c) => c.toDataURL('image/jpeg', 0.85));
+  document.getElementById('pdfPrev')?.remove();
+  const el = document.createElement('div');
+  el.id = 'pdfPrev'; el.className = 'pdfprev'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Vista previa');
+  el.innerHTML = `<header><button class="mini" id="pvClose">Cerrar</button><b>${esc(title)}${list.length > 1 ? ` · ${list.length} páginas` : ''}</b><span></span></header>
+    <div class="pv-pages">${imgs.map((src, i) => `<img src="${src}" alt="Página ${i + 1}">`).join('')}</div>
+    <footer><button class="btn ghost" id="pvDown">Descargar</button><button class="btn" id="pvShare">Enviar PDF</button></footer>`;
+  document.body.appendChild(el);
+  document.body.style.overflow = 'hidden';
+  const close = () => { el.remove(); document.body.style.overflow = ''; };
+  el.querySelector('#pvClose').onclick = close;
+  const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+  el.querySelector('#pvDown').onclick = download;
+  el.querySelector('#pvShare').onclick = async () => {
+    const file = new File([blob], name, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title }); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir; se descargó el PDF.'), download(); }
+    } else download();
+  };
+}
 async function sharePdf(blob, name, title) {
   const file = new File([blob], name, { type: 'application/pdf' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1903,14 +1927,8 @@ async function canvasToPdf(canvases) {
   return new Blob(parts, { type: 'application/pdf' });
 }
 async function shareQuotePdf(h, q) {
-  const blob = await canvasToPdf(await quoteCanvas(h, q));
   const name = `Cotizacion-${q.number}-${String(q.client_name).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}.pdf`;
-  const file = new File([blob], name, { type: 'application/pdf' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: `Cotización ${q.number}` }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  await previewPdf(await quoteCanvas(h, q), name, `Cotización ${q.number}`);
 }
 
 // ================= LIMPIEZA =================
@@ -2701,7 +2719,7 @@ async function commissionReceipt(p, mv) {
   const sig = (cx, who, role) => { g.fillStyle = INK; g.fillRect(x(cx - 35), x(y), x(70), x(0.3)); text(who, cx, y + 6, { size: 10.5, w: 700, align: 'center' }); text(role, cx, y + 11, { size: 9.5, color: MUT, align: 'center' }); };
   sig(L + 40, p.name, 'Recibí conforme'); sig(R - 40, me.user.name, 'Entregué');
   text(`Generado el ${hnShort(Date.now())} desde Control de Hoteles. Saldo calculado con lo registrado en la app hasta esta fecha.`, 215.9 / 2, 279.4 - 12, { size: 8, color: MUT, align: 'center' });
-  await sharePdf(await canvasToPdf(c), `Constancia-comision-${p.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-${mv.date}.pdf`, 'Constancia de pago');
+  await previewPdf(c, `Constancia-comision-${p.name.replace(/[^\p{L}\p{N}]+/gu, '-')}-${mv.date}.pdf`, 'Constancia de pago');
 }
 async function viewComisiones() {
   const month = LS.get('ch-comm-month', hnDate().slice(0, 7));

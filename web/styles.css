@@ -654,3 +654,11 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; font-size: 1
 label.inline input { min-height: 32px; padding: 2px 8px; font-size: 14px; width: auto; }
 
 ol.steps { margin: 4px 0 8px; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
+
+/* Vista previa de PDF */
+.pdfprev { position: fixed; inset: 0; z-index: 200; background: #1c1c1e; display: flex; flex-direction: column; color: #fff; }
+.pdfprev header { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; }
+.pdfprev header b { text-align: center; font-size: 16px; }
+.pdfprev .pv-pages { flex: 1; overflow: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 14px; align-items: center; -webkit-overflow-scrolling: touch; }
+.pdfprev .pv-pages img { width: 100%; max-width: 820px; height: auto; background: #fff; border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+.pdfprev footer { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; padding: 10px 16px calc(env(safe-area-inset-bottom) + 12px); background: #1c1c1e; border-top: 1px solid #333; }
