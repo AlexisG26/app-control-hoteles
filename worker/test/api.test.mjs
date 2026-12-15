@@ -943,6 +943,26 @@ test('eventos: lista de invitados y marcar quién entró', async () => {
   assert.equal((await api('DELETE', `/api/events/${rave.id}`, { token: door })).status, 403);
 });
 
+test('limpieza con fotos en ProKinto: 3 fotos y sin novedades o comentario', async () => {
+  const room = await env.DB.prepare("SELECT id FROM rooms WHERE hotel_id = 'prokinto' AND status = 'libre' ORDER BY id LIMIT 1").first();
+  await env.DB.prepare("UPDATE rooms SET status = 'por_limpiar' WHERE id = ?").bind(room.id).run();
+  const img = () => new File([new Uint8Array([255, 216, 255, 0])], 'f.jpg', { type: 'image/jpeg' });
+  // Sin fotos no deja
+  assert.equal((await api('POST', `/api/rooms/${room.id}/clean/finish`, { token: owner })).status, 400);
+  const two = await form(`/api/rooms/${room.id}/clean/finish`, owner, { bano: img(), cuarto: img(), sin_novedades: '1' });
+  assert.equal(two.status, 400); assert.match(two.data.error, /lavatrastos/);
+  const noNote = await form(`/api/rooms/${room.id}/clean/finish`, owner, { bano: img(), lavatrastos: img(), cuarto: img(), sin_novedades: '0' });
+  assert.equal(noNote.status, 400);
+  const ok = await form(`/api/rooms/${room.id}/clean/finish`, owner, { bano: img(), lavatrastos: img(), cuarto: img(), sin_novedades: '0', comentario: 'Gotea el lavamanos' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  const r = await env.DB.prepare('SELECT status FROM rooms WHERE id = ?').bind(room.id).first();
+  assert.equal(r.status, 'libre');
+  const list = await api('GET', `/api/rooms/${room.id}/cleanings`, { token: owner });
+  assert.equal(list.data[0].comment, 'Gotea el lavamanos'); assert.equal(list.data[0].photos.length, 3);
+  const ph = await worker.fetch(new Request(`https://api.test/api/cleaning-photos/${list.data[0].photos[0].id}`, { headers: { origin: ORIGIN, authorization: `Bearer ${owner}` } }), env, ctx);
+  assert.equal(ph.status, 200);
+});
+
 test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {
   const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id LIMIT 1").first();
   const ins = async (guest, company, date, nights, amount) => {

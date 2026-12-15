@@ -5,7 +5,7 @@ import {
   passkeyRegisterOptions, passkeyRegister, passkeyLoginOptions, passkeyLogin,
 } from './auth.js';
 import {
-  hotelConfig, pastStay, listRooms, checkIn, extendStay, editStay, stayInfo, cancelStay, changeSalePay, setSaleUsd, setFxRate, latestFx, checkOut, cleanStart, cleanFinish, markDirty, reportIssue, listIssues, resolveIssue, issuePhoto,
+  hotelConfig, pastStay, listRooms, checkIn, extendStay, editStay, stayInfo, cancelStay, changeSalePay, setSaleUsd, setFxRate, latestFx, checkOut, cleanStart, cleanFinish, roomCleanings, cleaningPhoto, markDirty, reportIssue, listIssues, resolveIssue, issuePhoto,
   addExtraSale, listSales, voidSale, poUpdate, pendingPOs, listPending, payPending, saleProof, PAY_NOW, overview, financeReport, compareFinance, getHotel, audit, PAY,
 } from './ops.js';
 import { runScheduled } from './cron.js';
@@ -98,7 +98,9 @@ on('POST', '/api/stays/:id/extend', async ({ req, env, user, p }) => json(await 
 on('POST', '/api/stays/:id/checkout', async ({ env, user, p }) => json(await checkOut(env, user, p.id, 'manual')));
 on('POST', '/api/rooms/:id/clean/start', async ({ env, user, p }) => json(await cleanStart(env, user, p.id)));
 on('POST', '/api/rooms/:id/dirty', async ({ env, user, p }) => json(await markDirty(env, user, p.id)));
-on('POST', '/api/rooms/:id/clean/finish', async ({ env, user, p }) => json(await cleanFinish(env, user, p.id)));
+on('POST', '/api/rooms/:id/clean/finish', async ({ req, env, user, p }) => json(await cleanFinish(env, user, p.id, (req.headers.get('content-type') || '').includes('multipart/form-data') ? await req.formData() : null)));
+on('GET', '/api/rooms/:id/cleanings', async ({ env, user, p }) => json(await roomCleanings(env, user, p.id)));
+on('GET', '/api/cleaning-photos/:id', async ({ env, user, p }) => cleaningPhoto(env, user, p.id));
 
 // ---------- Incidencias ----------
 on('POST', '/api/rooms/:id/issues', async ({ req, env, user, p }) => {
@@ -327,8 +329,9 @@ on('PATCH', '/api/hotels/:hotel', async ({ req, env, user, p }) => {
   const pct = (v, d) => (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 50 ? Number(v) : d);
   const cleaning = typeof b.cleaning === 'boolean' ? (b.cleaning ? 1 : 0) : h.cleaning;
   const guestDocs = typeof b.guest_docs === 'boolean' ? (b.guest_docs ? 1 : 0) : h.guest_docs;
-  await env.DB.prepare('UPDATE hotels SET checkout_time = ?, default_rate = ?, rates = ?, company_rates = ?, companies = ?, tax_isv = ?, tax_tourism = ?, cleaning = ?, guest_docs = ? WHERE id = ?')
-    .bind(time, rate, rates, companyRates, companies, pct(b.tax_isv, h.tax_isv), pct(b.tax_tourism, h.tax_tourism), cleaning, guestDocs, h.id).run();
+  const cleanPhotos = typeof b.clean_photos === 'boolean' ? (b.clean_photos ? 1 : 0) : h.clean_photos;
+  await env.DB.prepare('UPDATE hotels SET checkout_time = ?, default_rate = ?, rates = ?, company_rates = ?, companies = ?, tax_isv = ?, tax_tourism = ?, cleaning = ?, guest_docs = ?, clean_photos = ? WHERE id = ?')
+    .bind(time, rate, rates, companyRates, companies, pct(b.tax_isv, h.tax_isv), pct(b.tax_tourism, h.tax_tourism), cleaning, guestDocs, cleanPhotos, h.id).run();
   if (!cleaning && h.cleaning) {
     await env.DB.prepare("UPDATE rooms SET status = 'libre' WHERE hotel_id = ? AND status IN ('por_limpiar','limpiando')").bind(h.id).run();
     await env.DB.prepare('UPDATE cleanings SET finished_at = ? WHERE hotel_id = ? AND finished_at IS NULL').bind(Date.now(), h.id).run();

@@ -864,7 +864,7 @@ function stayCalendar(el, { start, end, mode = 'end', maxStart = null, maxNights
 }
 
 function roomSheet(h, r) {
-  const issueBtn = '<button class="btn ghost" id="issue">Reportar un problema</button>';
+  const issueBtn = '<button class="btn ghost" id="issue">Reportar un problema</button>' + (h.clean_photos ? '<button class="btn ghost" id="cleanv">Fotos de la última limpieza</button>' : '');
   if (r.status === 'libre') {
     const hourOK = !!h.allow_hourly;
     sheet(`<h3>Entrada · Hab. ${esc(r.number)}</h3>
@@ -963,6 +963,7 @@ function roomSheet(h, r) {
       if ($('again')) $('again').onclick = () => extendAgainSheet(h, r);
       $('c').onclick = closeSheet;
       $('issue').onclick = () => issueSheet(h, r);
+      if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
       $('ok').onclick = (e) => act(e.target, async () => {
         const b = { room_id: r.id, guest: $('f-g').value, guest_id: $('f-g').dataset.gid || undefined, phone: $('f-ph').value.trim() || undefined, company: $('f-co').value.trim() || undefined, ...payBody() };
         if (hourly) { Object.assign(b, { kind: 'hora', hours: +$('f-h').value, amount: +$('f-hm').value }); LS.set('ch-hours', +$('f-h').value); LS.set('ch-hamt', +$('f-hm').value); }
@@ -1007,6 +1008,7 @@ function roomSheet(h, r) {
       $('cancel').onclick = () => cancelStaySheet(h, r);
       $('c').onclick = closeSheet;
       $('issue').onclick = () => issueSheet(h, r);
+      if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
       if ($('payNow')) $('payNow').onclick = async () => {
         const list = await api('GET', `/api/hotels/${h.id}/pending`);
         const p = list.find((x) => x.stay_id === r.stay_id);
@@ -1031,6 +1033,7 @@ function roomSheet(h, r) {
       bindDirty(h, r);
       if ($('again')) $('again').onclick = () => extendAgainSheet(h, r);
       $('issue').onclick = () => issueSheet(h, r);
+      if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
       if ($('cl')) $('cl').onclick = (e) => act(e.target, () => api('POST', `/api/rooms/${r.id}/clean/${r.status === 'limpiando' ? 'finish' : 'start'}`), 'Listo');
     });
   }
@@ -1955,9 +1958,62 @@ async function viewLimpieza(h) {
     </section>`;
   if ($('push')) $('push').onclick = () => enablePush().then(() => softRefresh()).catch((e) => toast(e.message));
   app.querySelectorAll('[data-start]').forEach((b) => { b.onclick = () => act(b, () => api('POST', `/api/rooms/${b.dataset.start}/clean/start`), 'Limpieza iniciada'); });
-  app.querySelectorAll('[data-finish]').forEach((b) => { b.onclick = () => act(b, () => api('POST', `/api/rooms/${b.dataset.finish}/clean/finish`), 'Habitación lista'); });
+  app.querySelectorAll('[data-finish]').forEach((b) => {
+    b.onclick = () => (h.clean_photos ? cleanFinishSheet(h, rooms.find((r) => r.id === +b.dataset.finish)) : act(b, () => api('POST', `/api/rooms/${b.dataset.finish}/clean/finish`), 'Habitación lista'));
+  });
   app.querySelectorAll('[data-issue]').forEach((b) => { b.onclick = () => issueSheet(h, rooms.find((r) => r.id === +b.dataset.issue)); });
   autoRefresh();
+}
+
+// Terminar limpieza con fotos: baño, lavatrastos y cuarto + "Sin novedades" o comentario
+const CLEAN_SHOTS = [['bano', 'Baño'], ['lavatrastos', 'Lavatrastos'], ['cuarto', 'Cuarto']];
+function cleanFinishSheet(h, r) {
+  sheet(`<h3>Terminar limpieza · Hab. ${esc(r.number)}</h3>
+    <p class="hint">Para marcarla como limpia toma <b>3 fotos</b> de cómo quedó: el baño, el lavatrastos y el cuarto.</p>
+    <div class="shots">${CLEAN_SHOTS.map(([k, l]) => `<label class="shot" id="sh-${k}-box"><input type="file" accept="image/*" capture="environment" id="sh-${k}" hidden>
+      <img id="sh-${k}-img" alt="" hidden><span class="shot-l">${icon('camera')}<b>${l}</b><small>Tomar foto</small></span></label>`).join('')}</div>
+    <label class="check big-check"><input type="checkbox" id="sh-ok"> <span><b>Sin novedades</b> · todo quedó bien</span></label>
+    <label>Comentario ${'<small class="hint">(obligatorio si hay alguna novedad)</small>'}<textarea id="sh-c" rows="3" maxlength="500" placeholder="Ej. falta papel higiénico, la llave del lavamanos gotea…"></textarea></label>
+    <div class="calc" id="sh-st"></div><div class="err" id="err"></div>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok" disabled>Marcar como limpia</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    const st = () => {
+      const n = CLEAN_SHOTS.filter(([k]) => $('sh-' + k).files[0]).length;
+      const okNote = $('sh-ok').checked || $('sh-c').value.trim();
+      $('ok').disabled = !(n === 3 && okNote);
+      $('sh-st').innerHTML = n < 3 ? `Fotos: <b>${n} de 3</b>${n ? ' · falta ' + CLEAN_SHOTS.filter(([k]) => !$('sh-' + k).files[0]).map(([, l]) => l.toLowerCase()).join(', ') : ''}` : okNote ? '<b>Listo para marcar como limpia.</b>' : 'Marca <b>Sin novedades</b> o escribe un comentario.';
+    };
+    for (const [k] of CLEAN_SHOTS) {
+      $('sh-' + k).onchange = () => { const f = $('sh-' + k).files[0]; if (f) { const im = $(`sh-${k}-img`); im.src = URL.createObjectURL(f); im.hidden = false; $(`sh-${k}-box`).classList.add('has'); } st(); };
+    }
+    $('sh-ok').onchange = st; $('sh-c').oninput = st;
+    st();
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const fd = new FormData();
+      for (const [k] of CLEAN_SHOTS) fd.append(k, await shrink($('sh-' + k).files[0], 1600));
+      fd.append('sin_novedades', $('sh-ok').checked ? '1' : '0');
+      fd.append('comentario', $('sh-c').value.trim());
+      await api('POST', `/api/rooms/${r.id}/clean/finish`, fd);
+    }, 'Habitación lista');
+  });
+}
+// Fotos y comentario de las últimas limpiezas de una habitación
+async function cleaningsViewer(h, r, back) {
+  const list = await api('GET', `/api/rooms/${r.id}/cleanings`);
+  sheet(`<h3>Limpiezas · Hab. ${esc(r.number)}</h3>
+    ${list.length ? list.map((c, i) => `<section class="panel"><div class="sec-head"><b>${hnShort(c.finished_at)} ${hnTime(c.finished_at)}</b>${c.no_issues ? '<span class="tag t-ok">Sin novedades</span>' : c.comment ? '<span class="tag t-warn">Con novedad</span>' : ''}</div>
+      <small class="hint">${c.by_name ? 'Limpió ' + esc(c.by_name) : ''}</small>${c.comment ? `<p>${esc(c.comment)}</p>` : ''}
+      ${c.photos.length ? `<div class="docs-view" id="cv-${i}"></div>` : '<p class="hint">Sin fotos.</p>'}</section>`).join('') : '<p class="hint">Todavía no hay limpiezas registradas.</p>'}
+    <div class="row"><button class="btn ghost" id="c">Volver</button></div>`, () => {
+    $('c').onclick = () => (back ? back() : closeSheet());
+    list.forEach(async (c, i) => {
+      const host = $('cv-' + i); if (!host) return;
+      host.innerHTML = c.photos.map((p) => `<figure><img data-cp="${p.id}" alt="${esc(p.label)}"><figcaption>${esc(p.label)}</figcaption></figure>`).join('');
+      for (const img of host.querySelectorAll('[data-cp]')) {
+        try { const res = await api('GET', `/api/cleaning-photos/${img.dataset.cp}`, undefined, { raw: true }); img.src = URL.createObjectURL(await res.blob()); } catch { img.alt = 'No se pudo cargar'; }
+      }
+    });
+  });
 }
 
 // ================= PROBLEMAS =================
@@ -2216,6 +2272,7 @@ async function viewAjustes() {
           <label>Turismo incluido (%)<input type="number" id="tur-${h.id}" value="${h.tax_tourism}" inputmode="decimal"></label></div>
         <label class="check"><input type="checkbox" id="cln-${h.id}" ${h.cleaning !== 0 ? 'checked' : ''}> Control de limpieza (al salir el huésped la habitación queda "por limpiar" y se avisa a limpieza)</label>
         <label class="check"><input type="checkbox" id="gd-${h.id}" ${h.guest_docs ? 'checked' : ''}> Pedir cédula y firma del huésped en cada reserva</label>
+        <label class="check"><input type="checkbox" id="cp-${h.id}" ${h.clean_photos ? 'checked' : ''}> Limpieza: pedir 3 fotos (baño, lavatrastos y cuarto) y comentario al terminar</label>
         <button class="btn ghost" data-savehotel="${h.id}">Guardar ${esc(h.name.replace('Hostal ', ''))}</button></fieldset>`).join('')}
     </section>
     <section class="panel">
@@ -2246,7 +2303,7 @@ async function viewAjustes() {
       const company_rates = parseRates($('crates-' + id).value);
       const companies = $('comp-' + id).value.split(',').map((x) => x.trim()).filter(Boolean);
       try {
-        await api('PATCH', `/api/hotels/${id}`, { checkout_time: $('co-' + id).value, default_rate: +$('rt-' + id).value, rates, company_rates, companies, tax_isv: +$('isv-' + id).value, tax_tourism: +$('tur-' + id).value, cleaning: $('cln-' + id).checked, guest_docs: $('gd-' + id).checked });
+        await api('PATCH', `/api/hotels/${id}`, { checkout_time: $('co-' + id).value, default_rate: +$('rt-' + id).value, rates, company_rates, companies, tax_isv: +$('isv-' + id).value, tax_tourism: +$('tur-' + id).value, cleaning: $('cln-' + id).checked, guest_docs: $('gd-' + id).checked, clean_photos: $('cp-' + id).checked });
         me = null; toast('Hotel actualizado'); render();
       }
       catch (e) { toast(e.message); }

@@ -469,23 +469,80 @@ export async function markDirty(env, user, roomId) {
   return { ok: true };
 }
 
-export async function cleanFinish(env, user, roomId) {
+export const CLEAN_PHOTOS = { bano: 'Baño', lavatrastos: 'Lavatrastos', cuarto: 'Cuarto' };
+/** Terminar la limpieza. En hoteles con fotos obligatorias: 3 fotos (baño, lavatrastos, cuarto) y "Sin novedades" o un comentario. */
+export async function cleanFinish(env, user, roomId, form = null) {
   const room = await getRoom(env, roomId);
   requireRole(user, room.hotel_id, 'limpieza');
   if (room.status !== 'limpiando' && room.status !== 'por_limpiar') throw bad('Esta habitación no se está limpiando.');
+  const hotel = await getHotel(env, room.hotel_id);
+  const files = {};
+  let noIssues = null, comment = null;
+  if (form) {
+    for (const k of Object.keys(CLEAN_PHOTOS)) { const f = form.get(k); if (f && f.size) files[k] = f; }
+    noIssues = form.get('sin_novedades') === '1' ? 1 : 0;
+    comment = cleanStr(form.get('comentario'), 500) || null;
+  }
+  if (hotel.clean_photos) {
+    const missing = Object.keys(CLEAN_PHOTOS).filter((k) => !files[k]).map((k) => CLEAN_PHOTOS[k].toLowerCase());
+    if (missing.length) throw bad(`Falta la foto de: ${missing.join(', ')}. Para marcarla como limpia se necesitan las 3 fotos.`);
+    if (!noIssues && !comment) throw bad('Marca "Sin novedades" o escribe cómo quedó la habitación.');
+  }
+  for (const f of Object.values(files)) {
+    if (f.size > 8 * 1024 * 1024) throw bad('Una foto pesa más de 8 MB.');
+    if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(f.type)) throw bad('Las fotos deben ser JPG, PNG, WEBP o HEIC.');
+  }
+  if (Object.keys(files).length && !env.PHOTOS) throw bad('El almacenamiento de fotos no está configurado.');
   const now = Date.now();
+  let cl = await env.DB.prepare('SELECT id FROM cleanings WHERE room_id = ? AND finished_at IS NULL ORDER BY id DESC LIMIT 1').bind(room.id).first();
+  if (!cl) {
+    const r = await env.DB.prepare('INSERT INTO cleanings (hotel_id, room_id, requested_at, source, started_at, started_by) VALUES (?,?,?,?,?,?)')
+      .bind(room.hotel_id, room.id, now, 'manual', now, user.id).run();
+    cl = { id: r.meta.last_row_id };
+  }
+  for (const [k, f] of Object.entries(files)) {
+    const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' }[f.type] || 'jpg';
+    const key = `limpieza/${room.hotel_id}/${room.id}/${cl.id}-${k}-${now}.${ext}`;
+    await env.PHOTOS.put(key, f.stream(), { httpMetadata: { contentType: f.type } });
+    await env.DB.prepare('INSERT INTO cleaning_photos (cleaning_id, hotel_id, room_id, kind, r2_key, created_at, created_by) VALUES (?,?,?,?,?,?,?)')
+      .bind(cl.id, room.hotel_id, room.id, k, key, now, user.id).run();
+  }
   await env.DB.prepare(
-    `UPDATE cleanings SET finished_at = ?, finished_by = ?, started_at = COALESCE(started_at, ?), started_by = COALESCE(started_by, ?)
+    `UPDATE cleanings SET finished_at = ?, finished_by = ?, started_at = COALESCE(started_at, ?), started_by = COALESCE(started_by, ?), no_issues = ?, comment = ?
       WHERE room_id = ? AND finished_at IS NULL`,
-  ).bind(now, user.id, now, user.id, room.id).run();
+  ).bind(now, user.id, now, user.id, noIssues, comment, room.id).run();
   const blocked = await env.DB.prepare(`SELECT COUNT(*) AS n FROM issues WHERE room_id = ? AND status = 'abierta' AND blocks_room = 1`).bind(room.id).first();
   await setRoom(env, room.id, blocked.n ? 'bloqueada' : 'libre', null, user.id);
+  const note = comment ? ` Nota de limpieza: ${comment}` : '';
   await notify(env, await usersWithRole(env, room.hotel_id, ['recepcion']), {
     title: `Habitación ${room.number} lista`,
-    body: blocked.n ? 'Limpia, pero sigue bloqueada por un problema reportado.' : 'Limpia y disponible para el siguiente huésped.',
+    body: (blocked.n ? 'Limpia, pero sigue bloqueada por un problema reportado.' : 'Limpia y disponible para el siguiente huésped.') + note,
     url: `#/hotel/${room.hotel_id}/recepcion`,
   });
   return { ok: true };
+}
+
+/** Últimas limpiezas de una habitación con sus fotos y comentario (recepción, contabilidad o gerencia del hotel). */
+export async function roomCleanings(env, user, roomId) {
+  const room = await getRoom(env, roomId);
+  requireRole(user, room.hotel_id, 'recepcion', 'limpieza', 'contabilidad');
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.finished_at, c.no_issues, c.comment, u.name AS by_name FROM cleanings c LEFT JOIN users u ON u.id = c.finished_by
+      WHERE c.room_id = ? AND c.finished_at IS NOT NULL ORDER BY c.finished_at DESC LIMIT 5`).bind(room.id).all();
+  for (const c of results) {
+    c.photos = (await env.DB.prepare('SELECT id, kind FROM cleaning_photos WHERE cleaning_id = ? ORDER BY id').bind(c.id).all()).results
+      .map((p) => ({ id: p.id, label: CLEAN_PHOTOS[p.kind] }));
+  }
+  return results;
+}
+
+export async function cleaningPhoto(env, user, photoId) {
+  const p = await env.DB.prepare('SELECT * FROM cleaning_photos WHERE id = ?').bind(Number(photoId)).first();
+  if (!p) throw notFound('Foto no encontrada.');
+  requireRole(user, p.hotel_id, 'recepcion', 'limpieza', 'contabilidad');
+  const obj = await env.PHOTOS.get(p.r2_key);
+  if (!obj) throw notFound('Foto no encontrada.');
+  return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType || 'image/jpeg', 'cache-control': 'private, no-store' } });
 }
 
 // ---------------- Incidencias (problemas en habitaciones) ----------------
