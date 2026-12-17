@@ -64,19 +64,39 @@ on('POST', '/api/auth/logout', async ({ env, user }) => {
   return json({ ok: true });
 });
 
+// ---------- DEMO: vaciar los datos de práctica ----------
+on('POST', '/api/hotels/:hotel/demo-reset', async ({ env, user, p }) => {
+  const h = await env.DB.prepare('SELECT id, demo_of FROM hotels WHERE id = ?').bind(p.hotel).first();
+  if (!h || !h.demo_of) throw new HttpError(400, 'Esto solo se puede hacer en la DEMO.');
+  if (!rolesIn(user, h.id).length) throw new HttpError(403, 'No tienes acceso a esta DEMO.');
+  const id = h.id;
+  for (const sql of [
+    'DELETE FROM cleaning_photos WHERE hotel_id = ?', 'DELETE FROM cleanings WHERE hotel_id = ?', 'DELETE FROM stay_docs WHERE hotel_id = ?',
+    'DELETE FROM issues WHERE hotel_id = ?', 'DELETE FROM sales WHERE hotel_id = ?', 'DELETE FROM stays WHERE hotel_id = ?',
+    'DELETE FROM quotes WHERE hotel_id = ?', 'DELETE FROM invoices WHERE hotel_id = ?',
+  ]) { try { await env.DB.prepare(sql).bind(id).run(); } catch { /* tabla sin datos */ } }
+  await env.DB.prepare("UPDATE rooms SET status = 'libre', current_stay_id = NULL, updated_at = ? WHERE hotel_id = ?").bind(Date.now(), id).run();
+  await env.DB.prepare('UPDATE hotels SET invoice_next = 1 WHERE id = ?').bind(id).run();
+  return json({ ok: true });
+});
+
 // ---------- Usuario y hoteles ----------
 on('GET', '/api/me', async ({ env, user }) => {
-  const hotels = hotelsOf(user, await allHotels(env)).map((h) => {
+  const all = await allHotels(env);
+  const shape = (h) => {
     const roles = rolesIn(user, h.id);
     const cfg = hotelConfig(h);
     // Las tarifas de empresas de crédito solo las ve contabilidad
     if (!roles.includes('contabilidad')) cfg.company_rates = Object.fromEntries(Object.keys(cfg.company_rates).map((k) => [k, null]));
     const { company_rates: _raw, ...rest } = h;
     return { ...rest, ...cfg, roles };
-  });
+  };
+  const hotels = hotelsOf(user, all).map(shape);
+  // Hoteles DEMO (para practicar): los ve quien tiene acceso al hotel real
+  const demo_hotels = all.filter((h) => h.demo_of && hotels.some((x) => x.id === h.demo_of)).map(shape);
   return json({
     user: { id: user.id, email: user.email, name: user.name, is_owner: !!user.is_owner },
-    hotels, pay: PAY, pay_now: PAY_NOW, today: localDate(env), events: (await myEvents(env, user)).map((e) => ({ id: e.id, name: e.name })),
+    hotels, demo_hotels, pay: PAY, pay_now: PAY_NOW, today: localDate(env), events: (await myEvents(env, user)).map((e) => ({ id: e.id, name: e.name })),
     vapidPublicKey: env.VAPID_PUBLIC_KEY || null,
   });
 });

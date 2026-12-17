@@ -673,3 +673,11 @@ ol.steps { margin: 4px 0 8px; padding-left: 22px; display: flex; flex-direction:
 .shot.has { align-items: flex-end; }
 .shot-l small { color: var(--muted); } .shot.has .shot-l small { display: none; }
 .big-check { background: var(--card); border-radius: 12px; padding: 8px 12px; }
+
+/* Modo DEMO */
+.demo-bar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: repeating-linear-gradient(-45deg, #ff9f0a, #ff9f0a 12px, #ffb340 12px, #ffb340 24px); color: #1c1c1e; padding: 8px 16px; font-size: 13.5px; }
+.demo-bar .mini { background: rgba(255,255,255,.85); color: #1c1c1e; }
+.demo-bar .mini.primary { background: #1c1c1e; color: #fff; }
+.demo-enter { display: block; margin: 8px 16px 0; padding: 8px 12px; border: 1.5px dashed #ff9f0a; border-radius: 12px; background: transparent; color: #c76b00; font-weight: 600; font-size: 14px; cursor: pointer; width: calc(100% - 32px); text-align: center; }
+.demo-bar .demo-acts { display: flex; gap: 6px; flex: 0 0 auto; }

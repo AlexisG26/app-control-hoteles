@@ -44,7 +44,7 @@ async function matchInitials(env, name) {
 
 /** Enlaza las estadías que aún no tienen cliente (las antiguas y las cargadas de reportes en papel). */
 export async function linkOrphanStays(env) {
-  const { results } = await env.DB.prepare('SELECT id, guest, company, check_in_at FROM stays WHERE guest_id IS NULL ORDER BY check_in_at LIMIT 2000').all();
+  const { results } = await env.DB.prepare('SELECT id, guest, company, check_in_at FROM stays WHERE guest_id IS NULL AND hotel_id NOT IN (SELECT id FROM hotels WHERE demo_of IS NOT NULL) ORDER BY check_in_at LIMIT 2000').all();
   const cache = new Map();
   let n = 0;
   for (const s of results) {

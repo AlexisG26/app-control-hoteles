@@ -19,7 +19,10 @@ export async function loadUser(env, userId) {
     .bind(userId).first();
   if (!user || !user.active) return null;
   const { results } = await env.DB.prepare('SELECT hotel_id, role FROM memberships WHERE user_id = ?').bind(userId).all();
-  user.memberships = results;
+  // Los hoteles DEMO dan los mismos permisos que el hotel real del que son copia
+  let demos = [];
+  try { demos = (await env.DB.prepare('SELECT id, demo_of FROM hotels WHERE demo_of IS NOT NULL').all()).results; } catch { /* sin columna */ }
+  user.memberships = [...results, ...demos.flatMap((d) => results.filter((m) => m.hotel_id === d.demo_of).map((m) => ({ hotel_id: d.id, role: m.role })))];
   return user;
 }
 
@@ -69,6 +72,7 @@ export function requireOwner(user) {
   if (!user.is_owner) throw forbidden('Solo el dueño puede hacer esto.');
 }
 export function hotelsOf(user, allHotels) {
+  allHotels = allHotels.filter((h) => !h.demo_of); // la DEMO no cuenta en vistas globales
   if (user.is_owner) return allHotels;
   const ids = new Set(user.memberships.map((m) => m.hotel_id));
   return allHotels.filter((h) => ids.has(h.id));

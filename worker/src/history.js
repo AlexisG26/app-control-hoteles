@@ -25,7 +25,7 @@ export async function listHistory(env, user, q) {
   const hotel = q.get('hotel') && q.get('hotel') !== 'all' ? q.get('hotel') : null;
   const text = cleanStr(q.get('q'), 60);
   const status = q.get('status') || '';
-  const where = ['s.check_in_at >= ?', 's.check_in_at < ?'];
+  const where = ['s.check_in_at >= ?', 's.check_in_at < ?', 's.hotel_id NOT IN (SELECT id FROM hotels WHERE demo_of IS NOT NULL)'];
   const args = [localToUtc(env, from, '00:00'), localToUtc(env, addDays(to, 1), '00:00')];
   if (hotel) { where.push('s.hotel_id = ?'); args.push(hotel); }
   if (text) { where.push('(s.guest LIKE ? OR r.number LIKE ? OR s.company LIKE ? OR u.name LIKE ?)'); args.push(...Array(4).fill(`%${text}%`)); }

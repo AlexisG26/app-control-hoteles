@@ -54,7 +54,7 @@ let unread = 0;
 let refreshTimer = null;
 const roleLabel = { admin: 'Administración', contabilidad: 'Contabilidad', recepcion: 'Recepción y reservas', limpieza: 'Limpieza', mantenimiento: 'Mantenimiento' };
 const statusLabel = { libre: 'Libre', ocupada: 'Ocupada', por_limpiar: 'Por limpiar', limpiando: 'Limpiando', bloqueada: 'Bloqueada' };
-const hotelById = (id) => me.hotels.find((h) => h.id === id);
+const hotelById = (id) => me.hotels.find((h) => h.id === id) || (me.demo_hotels || []).find((h) => h.id === id);
 const has = (hotelId, ...roles) => { const h = hotelById(hotelId); return !!h && roles.some((r) => h.roles.includes(r)); };
 const isGlobal = () => !!me.user.is_owner; // el panel global es solo para gerencia
 
@@ -188,6 +188,9 @@ function header(current = {}) {
       </div>
       ${switcher}
     </header>
+    ${hotelSel?.demo_of ? `<div class="demo-bar"><span><b>MODO DEMO</b> · práctica: nada de esto toca los datos reales ni avisa a nadie.</span>
+      <span class="demo-acts"><button class="mini" data-demo-reset="${hotelSel.id}">Vaciar</button><button class="mini primary" data-go="#/hotel/${hotelSel.demo_of}/${hotelTabs(hotelById(hotelSel.demo_of) || hotelSel)[0]?.[0] || ''}">Salir</button></span></div>`
+      : hotelSel && (me.demo_hotels || []).some((d) => d.demo_of === hotelSel.id) ? `<button class="demo-enter" data-go="#/hotel/${me.demo_hotels.find((d) => d.demo_of === hotelSel.id).id}/${hotelTabs(hotelSel)[0]?.[0] || ''}">▶ Probar en modo DEMO</button>` : ''}
     ${nav}`;
 }
 // Apariencia (claro / oscuro / automático): solo cambia colores
@@ -198,6 +201,12 @@ function applyTheme(t) {
 }
 applyTheme(LS.get('ch-theme', 'auto'));
 document.addEventListener('click', (e) => {
+  const dr = e.target.closest('[data-demo-reset]');
+  if (dr) {
+    if (dr.dataset.sure !== '1') { dr.dataset.sure = '1'; dr.textContent = '¿Borrar todo? Toca otra vez'; setTimeout(() => { if (dr.isConnected) { dr.dataset.sure = ''; dr.textContent = 'Vaciar'; } }, 4000); return; }
+    api('POST', `/api/hotels/${dr.dataset.demoReset}/demo-reset`).then(() => { toast('DEMO vacía: todas las habitaciones libres'); render(); }).catch((er) => toast(er.message));
+    return;
+  }
   const tp = e.target.closest('[data-theme-pick]');
   if (tp) { LS.set('ch-theme', tp.dataset.themePick); applyTheme(tp.dataset.themePick); document.querySelectorAll('[data-theme-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b === tp))); return; }
   const g = e.target.closest('[data-go]');

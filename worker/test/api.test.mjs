@@ -963,6 +963,24 @@ test('limpieza con fotos en ProKinto: 3 fotos y sin novedades o comentario', asy
   assert.equal(ph.status, 200);
 });
 
+test('DEMO de Prado Alto: práctica aparte, sin clientes reales y se puede vaciar', async () => {
+  const me1 = await api('GET', '/api/me', { token: recep });
+  assert.ok(me1.data.demo_hotels.some((h) => h.id === 'prado_demo'));
+  assert.ok(!me1.data.hotels.some((h) => h.id === 'prado_demo'));
+  const rooms = await api('GET', '/api/hotels/prado_demo/rooms', { token: recep });
+  assert.equal(rooms.status, 200); assert.ok(rooms.data.length >= 1);
+  const before = await env.DB.prepare('SELECT COUNT(*) AS n FROM guests').first();
+  const ci = await api('POST', '/api/hotels/prado_demo/checkin', { token: recep, body: { room_id: rooms.data[0].id, guest: 'Cliente De Prueba Demo', nights: 1, pay: 'Efectivo' } });
+  assert.equal(ci.status, 200, JSON.stringify(ci.data));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM guests').first()).n, before.n);
+  const ov = await api('GET', '/api/overview', { token: owner });
+  assert.ok(!JSON.stringify(ov.data).includes('prado_demo'));
+  assert.equal((await api('POST', '/api/hotels/prado/demo-reset', { token: owner })).status, 400);
+  assert.equal((await api('POST', '/api/hotels/prado_demo/demo-reset', { token: recep })).status, 200);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM stays WHERE hotel_id = 'prado_demo'").first()).n, 0);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE hotel_id = 'prado_demo' AND status <> 'libre'").first()).n, 0);
+});
+
 test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {
   const room = await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' ORDER BY id LIMIT 1").first();
   const ins = async (guest, company, date, nights, amount) => {

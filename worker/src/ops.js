@@ -247,7 +247,8 @@ export async function checkIn(env, user, hotelId, b) {
     concept = `Hab. ${room.number} · ${guest}${company ? ` · ${company}` : ''}`;
   }
 
-  const guestId = await resolveGuest(env, { guest_id: b.guest_id, name: guest, phone: b.phone, document: b.document, company });
+  // En la DEMO no se crean ni se enlazan clientes reales
+  const guestId = hotel.demo_of ? null : await resolveGuest(env, { guest_id: b.guest_id, name: guest, phone: b.phone, document: b.document, company });
   const st = await env.DB.prepare(
     `INSERT INTO stays (hotel_id, room_id, guest, kind, check_in_at, due_out_at, nights, hours, rate, created_by, room_type, company, guest_id)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -415,7 +416,8 @@ export async function pastStay(env, user, hotelId, b) {
   if (clash) throw bad(`La habitación ${room.number} ya tiene registrado a ${clash.guest} del ${localDate(env, clash.check_in_at).split('-').reverse().slice(0, 2).join('/')} al ${localDate(env, clash.out_at).split('-').reverse().slice(0, 2).join('/')}. Si es la misma persona, edita esa estadía en lugar de registrar otra.`);
   const ongoing = due > now;
   if (ongoing && room.status !== 'libre') throw bad(`La habitación ${room.number} está ${room.status.replace('_', ' ')} ahora. Si la estadía sigue, primero libérala.`);
-  const guestId = await resolveGuest(env, { guest_id: b.guest_id, name: guest, phone: b.phone, document: b.document, company });
+  // En la DEMO no se crean ni se enlazan clientes reales
+  const guestId = hotel.demo_of ? null : await resolveGuest(env, { guest_id: b.guest_id, name: guest, phone: b.phone, document: b.document, company });
   const st = await env.DB.prepare(
     `INSERT INTO stays (hotel_id, room_id, guest, kind, check_in_at, due_out_at, nights, hours, rate, created_by, room_type, company, checked_out_at, checkout_mode, guest_id)
      VALUES (?,?,?,'noche',?,?,?,0,?,?,?,?,?,?,?)`,

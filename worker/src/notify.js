@@ -5,6 +5,7 @@ import { b64u, enc } from './util.js';
 
 /** Usuarios activos de un hotel con alguno de los roles dados (el dueño se incluye si includeOwner). */
 export async function usersWithRole(env, hotelId, roles, includeOwner = false) {
+  if (String(hotelId).endsWith('_demo')) return []; // la DEMO no manda avisos a nadie
   const ph = roles.map(() => '?').join(',');
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT u.id, u.telegram_chat_id FROM users u
