@@ -873,7 +873,7 @@ function stayCalendar(el, { start, end, mode = 'end', maxStart = null, maxNights
 }
 
 function roomSheet(h, r) {
-  const issueBtn = '<button class="btn ghost" id="issue">Reportar un problema</button>' + (h.clean_photos ? '<button class="btn ghost" id="cleanv">Fotos de la última limpieza</button>' : '');
+  const issueBtn = '<button class="btn ghost" id="issue">Reportar un problema</button>' + (h.clean_photos ? (r.status === 'libre' ? '<button class="btn ghost" id="revr">Revisar habitación (fotos)</button>' : '') + '<button class="btn ghost" id="cleanv">Fotos de limpieza y revisiones</button>' : '');
   if (r.status === 'libre') {
     const hourOK = !!h.allow_hourly;
     sheet(`<h3>Entrada · Hab. ${esc(r.number)}</h3>
@@ -973,6 +973,7 @@ function roomSheet(h, r) {
       $('c').onclick = closeSheet;
       $('issue').onclick = () => issueSheet(h, r);
       if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
+      if ($('revr')) $('revr').onclick = () => cleanFinishSheet(h, r, 'revision');
       $('ok').onclick = (e) => act(e.target, async () => {
         const b = { room_id: r.id, guest: $('f-g').value, guest_id: $('f-g').dataset.gid || undefined, phone: $('f-ph').value.trim() || undefined, company: $('f-co').value.trim() || undefined, ...payBody() };
         if (hourly) { Object.assign(b, { kind: 'hora', hours: +$('f-h').value, amount: +$('f-hm').value }); LS.set('ch-hours', +$('f-h').value); LS.set('ch-hamt', +$('f-hm').value); }
@@ -1018,6 +1019,7 @@ function roomSheet(h, r) {
       $('c').onclick = closeSheet;
       $('issue').onclick = () => issueSheet(h, r);
       if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
+      if ($('revr')) $('revr').onclick = () => cleanFinishSheet(h, r, 'revision');
       if ($('payNow')) $('payNow').onclick = async () => {
         const list = await api('GET', `/api/hotels/${h.id}/pending`);
         const p = list.find((x) => x.stay_id === r.stay_id);
@@ -1043,6 +1045,7 @@ function roomSheet(h, r) {
       if ($('again')) $('again').onclick = () => extendAgainSheet(h, r);
       $('issue').onclick = () => issueSheet(h, r);
       if ($('cleanv')) $('cleanv').onclick = () => cleaningsViewer(h, r, () => roomSheet(h, r)).catch((e) => toast(e.message));
+      if ($('revr')) $('revr').onclick = () => cleanFinishSheet(h, r, 'revision');
       if ($('cl')) $('cl').onclick = (e) => act(e.target, () => api('POST', `/api/rooms/${r.id}/clean/${r.status === 'limpiando' ? 'finish' : 'start'}`), 'Listo');
     });
   }
@@ -1950,6 +1953,8 @@ async function viewLimpieza(h) {
   const doing = rooms.filter((r) => r.status === 'limpiando');
   const today = hnDate();
   const soon = rooms.filter((r) => r.status === 'ocupada' && r.kind === 'noche' && hnDate(r.due_out_at) === today);
+  const free = rooms.filter((r) => r.status === 'libre').map((r) => ({ ...r, seen: Math.max(r.updated_at || 0, r.last_check_at || 0) })).sort((a, b) => a.seen - b.seen);
+  const late = free.filter((r) => Date.now() - r.seen >= 86400000);
   const pushOn = await pushEnabled();
   app.innerHTML = header({ hotel: h, view: 'limpieza' }) + `
     ${!pushOn ? `<div class="banner"><span>Activa los avisos para saber cuándo una habitación queda por limpiar.</span><button class="mini primary" id="push">Activar avisos</button></div>` : ''}
@@ -1959,6 +1964,9 @@ async function viewLimpieza(h) {
         : '<p class="empty">No hay habitaciones esperando limpieza.</p>'}
     </section>
     ${doing.length ? `<section><h2>Limpiando</h2>${doing.map((r) => `<div class="task"><span class="num">${esc(r.number)}</span><div><b>${esc(r.cleaning_by || 'En limpieza')}</b><p class="hint">Desde ${r.cleaning_started_at ? hnTime(r.cleaning_started_at) : '—'}</p></div><button class="btn" data-finish="${r.id}">Terminé</button></div>`).join('')}</section>` : ''}
+    ${h.clean_photos && free.length ? `<section><div class="sec-head"><h2>Revisar habitaciones libres</h2>${late.length ? `<span class="tag t-por_limpiar">${late.length} pendiente${late.length === 1 ? '' : 's'}</span>` : ''}</div>
+      <p class="hint">Aunque estén listas, revisa y toma fotos de cómo están. Las que llevan más de un día sin alquilarse ni revisarse salen primero.</p>
+      ${free.map((r) => { const d = r.seen ? Math.floor((Date.now() - r.seen) / 86400000) : 99; return `<div class="task ${d >= 1 ? 'urgent' : ''}"><span class="num">${esc(r.number)}</span><div><b>${!r.seen ? 'Sin revisar' : d >= 1 ? `${d} día${d === 1 ? '' : 's'} sin revisar` : 'Al día'}</b><p class="hint">${r.seen ? `Último movimiento: ${hnShort(r.seen)} ${hnTime(r.seen)}` : 'Sin fotos todavía'}</p></div><button class="btn ${d >= 1 ? '' : 'ghost'}" data-rev="${r.id}">Revisar</button></div>`; }).join('')}</section>` : ''}
     ${soon.length ? `<section><h2>Salen hoy a las ${esc(h.checkout_time)}</h2><p class="hint">${soon.map((r) => 'Hab. ' + esc(r.number)).join(' · ')}</p></section>` : ''}
     <section>
       <h2>Todas las habitaciones</h2>
@@ -1971,26 +1979,28 @@ async function viewLimpieza(h) {
     b.onclick = () => (h.clean_photos ? cleanFinishSheet(h, rooms.find((r) => r.id === +b.dataset.finish)) : act(b, () => api('POST', `/api/rooms/${b.dataset.finish}/clean/finish`), 'Habitación lista'));
   });
   app.querySelectorAll('[data-issue]').forEach((b) => { b.onclick = () => issueSheet(h, rooms.find((r) => r.id === +b.dataset.issue)); });
+  app.querySelectorAll('[data-rev]').forEach((b) => { b.onclick = () => cleanFinishSheet(h, rooms.find((r) => r.id === +b.dataset.rev), 'revision'); });
   autoRefresh();
 }
 
 // Terminar limpieza con fotos: baño, lavatrastos y cuarto + "Sin novedades" o comentario
 const CLEAN_SHOTS = [['bano', 'Baño'], ['lavatrastos', 'Lavatrastos'], ['cuarto', 'Cuarto']];
-function cleanFinishSheet(h, r) {
-  sheet(`<h3>Terminar limpieza · Hab. ${esc(r.number)}</h3>
-    <p class="hint">Para marcarla como limpia toma <b>3 fotos</b> de cómo quedó: el baño, el lavatrastos y el cuarto.</p>
+function cleanFinishSheet(h, r, mode = 'finish') {
+  const rev = mode === 'revision';
+  sheet(`<h3>${rev ? 'Revisar' : 'Terminar limpieza'} · Hab. ${esc(r.number)}</h3>
+    <p class="hint">${rev ? 'Contrachequeo de una habitación libre: toma <b>3 fotos</b> de cómo está: el baño, el lavatrastos y el cuarto.' : 'Para marcarla como limpia toma <b>3 fotos</b> de cómo quedó: el baño, el lavatrastos y el cuarto.'}</p>
     <div class="shots">${CLEAN_SHOTS.map(([k, l]) => `<label class="shot" id="sh-${k}-box"><input type="file" accept="image/*" capture="environment" id="sh-${k}" hidden>
       <img id="sh-${k}-img" alt="" hidden><span class="shot-l">${icon('camera')}<b>${l}</b><small>Tomar foto</small></span></label>`).join('')}</div>
     <label class="check big-check"><input type="checkbox" id="sh-ok"> <span><b>Sin novedades</b> · todo quedó bien</span></label>
     <label>Comentario ${'<small class="hint">(obligatorio si hay alguna novedad)</small>'}<textarea id="sh-c" rows="3" maxlength="500" placeholder="Ej. falta papel higiénico, la llave del lavamanos gotea…"></textarea></label>
     <div class="calc" id="sh-st"></div><div class="err" id="err"></div>
-    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok" disabled>Marcar como limpia</button></div>`, () => {
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok" disabled>${rev ? 'Guardar revisión' : 'Marcar como limpia'}</button></div>`, () => {
     $('c').onclick = closeSheet;
     const st = () => {
       const n = CLEAN_SHOTS.filter(([k]) => $('sh-' + k).files[0]).length;
       const okNote = $('sh-ok').checked || $('sh-c').value.trim();
       $('ok').disabled = !(n === 3 && okNote);
-      $('sh-st').innerHTML = n < 3 ? `Fotos: <b>${n} de 3</b>${n ? ' · falta ' + CLEAN_SHOTS.filter(([k]) => !$('sh-' + k).files[0]).map(([, l]) => l.toLowerCase()).join(', ') : ''}` : okNote ? '<b>Listo para marcar como limpia.</b>' : 'Marca <b>Sin novedades</b> o escribe un comentario.';
+      $('sh-st').innerHTML = n < 3 ? `Fotos: <b>${n} de 3</b>${n ? ' · falta ' + CLEAN_SHOTS.filter(([k]) => !$('sh-' + k).files[0]).map(([, l]) => l.toLowerCase()).join(', ') : ''}` : okNote ? `<b>${rev ? 'Listo para guardar la revisión.' : 'Listo para marcar como limpia.'}</b>` : 'Marca <b>Sin novedades</b> o escribe un comentario.';
     };
     for (const [k] of CLEAN_SHOTS) {
       $('sh-' + k).onchange = () => { const f = $('sh-' + k).files[0]; if (f) { const im = $(`sh-${k}-img`); im.src = URL.createObjectURL(f); im.hidden = false; $(`sh-${k}-box`).classList.add('has'); } st(); };
@@ -2002,15 +2012,15 @@ function cleanFinishSheet(h, r) {
       for (const [k] of CLEAN_SHOTS) fd.append(k, await shrink($('sh-' + k).files[0], 1600));
       fd.append('sin_novedades', $('sh-ok').checked ? '1' : '0');
       fd.append('comentario', $('sh-c').value.trim());
-      await api('POST', `/api/rooms/${r.id}/clean/finish`, fd);
-    }, 'Habitación lista');
+      await api('POST', `/api/rooms/${r.id}/${rev ? 'inspect' : 'clean/finish'}`, fd);
+    }, rev ? 'Revisión guardada' : 'Habitación lista');
   });
 }
 // Fotos y comentario de las últimas limpiezas de una habitación
 async function cleaningsViewer(h, r, back) {
   const list = await api('GET', `/api/rooms/${r.id}/cleanings`);
-  sheet(`<h3>Limpiezas · Hab. ${esc(r.number)}</h3>
-    ${list.length ? list.map((c, i) => `<section class="panel"><div class="sec-head"><b>${hnShort(c.finished_at)} ${hnTime(c.finished_at)}</b>${c.no_issues ? '<span class="tag t-ok">Sin novedades</span>' : c.comment ? '<span class="tag t-warn">Con novedad</span>' : ''}</div>
+  sheet(`<h3>Limpiezas y revisiones · Hab. ${esc(r.number)}</h3>
+    ${list.length ? list.map((c, i) => `<section class="panel"><div class="sec-head"><b>${c.source === 'revision' ? 'Revisión' : 'Limpieza'} · ${hnShort(c.finished_at)} ${hnTime(c.finished_at)}</b>${c.no_issues ? '<span class="tag t-ok">Sin novedades</span>' : c.comment ? '<span class="tag t-warn">Con novedad</span>' : ''}</div>
       <small class="hint">${c.by_name ? 'Limpió ' + esc(c.by_name) : ''}</small>${c.comment ? `<p>${esc(c.comment)}</p>` : ''}
       ${c.photos.length ? `<div class="docs-view" id="cv-${i}"></div>` : '<p class="hint">Sin fotos.</p>'}</section>`).join('') : '<p class="hint">Todavía no hay limpiezas registradas.</p>'}
     <div class="row"><button class="btn ghost" id="c">Volver</button></div>`, () => {

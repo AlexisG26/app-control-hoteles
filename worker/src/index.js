@@ -5,7 +5,7 @@ import {
   passkeyRegisterOptions, passkeyRegister, passkeyLoginOptions, passkeyLogin,
 } from './auth.js';
 import {
-  hotelConfig, pastStay, listRooms, checkIn, extendStay, editStay, stayInfo, cancelStay, changeSalePay, setSaleUsd, setFxRate, latestFx, checkOut, cleanStart, cleanFinish, roomCleanings, cleaningPhoto, markDirty, reportIssue, listIssues, resolveIssue, issuePhoto,
+  hotelConfig, pastStay, listRooms, checkIn, extendStay, editStay, stayInfo, cancelStay, changeSalePay, setSaleUsd, setFxRate, latestFx, checkOut, cleanStart, cleanFinish, roomCleanings, cleaningPhoto, inspectRoom, markDirty, reportIssue, listIssues, resolveIssue, issuePhoto,
   addExtraSale, listSales, voidSale, poUpdate, pendingPOs, listPending, payPending, saleProof, PAY_NOW, overview, financeReport, compareFinance, getHotel, audit, PAY,
 } from './ops.js';
 import { runScheduled } from './cron.js';
@@ -119,6 +119,7 @@ on('POST', '/api/stays/:id/checkout', async ({ env, user, p }) => json(await che
 on('POST', '/api/rooms/:id/clean/start', async ({ env, user, p }) => json(await cleanStart(env, user, p.id)));
 on('POST', '/api/rooms/:id/dirty', async ({ env, user, p }) => json(await markDirty(env, user, p.id)));
 on('POST', '/api/rooms/:id/clean/finish', async ({ req, env, user, p }) => json(await cleanFinish(env, user, p.id, (req.headers.get('content-type') || '').includes('multipart/form-data') ? await req.formData() : null)));
+on('POST', '/api/rooms/:id/inspect', async ({ req, env, user, p }) => json(await inspectRoom(env, user, p.id, (req.headers.get('content-type') || '').includes('multipart/form-data') ? await req.formData() : null)));
 on('GET', '/api/rooms/:id/cleanings', async ({ env, user, p }) => json(await roomCleanings(env, user, p.id)));
 on('GET', '/api/cleaning-photos/:id', async ({ env, user, p }) => cleaningPhoto(env, user, p.id));
 

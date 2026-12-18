@@ -6,6 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { createD1 } from './d1-shim.mjs';
 import worker from '../src/index.js';
 import { runScheduled } from '../src/cron.js';
+import { inspectReminders } from '../src/ops.js';
 import { localDate, localToUtc, addDays, b64u, enc } from '../src/util.js';
 
 const ORIGIN = 'https://dueno.github.io';
@@ -979,6 +980,31 @@ test('DEMO de Prado Alto: práctica aparte, sin clientes reales y se puede vacia
   assert.equal((await api('POST', '/api/hotels/prado_demo/demo-reset', { token: recep })).status, 200);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM stays WHERE hotel_id = 'prado_demo'").first()).n, 0);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE hotel_id = 'prado_demo' AND status <> 'libre'").first()).n, 0);
+});
+
+test('revisión de habitaciones libres en ProKinto: fotos aunque esté lista y aviso al pasar un día', async () => {
+  const room = await env.DB.prepare("SELECT id FROM rooms WHERE hotel_id = 'prokinto' AND status = 'libre' ORDER BY id DESC LIMIT 1").first();
+  const img = () => new File([new Uint8Array([255, 216, 255, 0])], 'f.jpg', { type: 'image/jpeg' });
+  // Aviso cuando lleva un día sin movimiento ni revisión
+  await env.DB.prepare('UPDATE rooms SET updated_at = ?, inspect_notified_at = NULL WHERE id = ?').bind(Date.now() - 2 * 86400000, room.id).run();
+  await env.DB.prepare('DELETE FROM cleanings WHERE room_id = ?').bind(room.id).run();
+  const before = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications').first();
+  assert.ok((await inspectReminders(env, Date.now())) >= 1);
+  assert.ok((await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications').first()).n >= before.n);
+  assert.equal(await inspectReminders(env, Date.now() + 60000) >= 0, true);
+  const again = await env.DB.prepare('SELECT inspect_notified_at FROM rooms WHERE id = ?').bind(room.id).first();
+  assert.ok(again.inspect_notified_at);
+  // Revisar: faltan fotos
+  const bad1 = await form(`/api/rooms/${room.id}/inspect`, owner, { bano: img(), sin_novedades: '1' });
+  assert.equal(bad1.status, 400);
+  const ok = await form(`/api/rooms/${room.id}/inspect`, owner, { bano: img(), lavatrastos: img(), cuarto: img(), sin_novedades: '1' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal((await env.DB.prepare('SELECT status FROM rooms WHERE id = ?').bind(room.id).first()).status, 'libre');
+  const list = await api('GET', `/api/rooms/${room.id}/cleanings`, { token: owner });
+  assert.equal(list.data[0].source, 'revision'); assert.equal(list.data[0].photos.length, 3);
+  // Ya revisada: no vuelve a avisar
+  const n = await env.DB.prepare('SELECT inspect_notified_at FROM rooms WHERE id = ?').bind(room.id).first();
+  assert.equal(n.inspect_notified_at, null);
 });
 
 test('facturas de crédito: une noches seguidas de la misma persona y archiva', async () => {

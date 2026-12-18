@@ -2,7 +2,7 @@
 // 1. Salida automática de estadías por noche a la hora de salida del hotel → aviso a limpieza.
 // 2. Aviso a recepción cuando vence el tiempo de una habitación por hora (la salida sigue siendo manual).
 // 3. Una vez al día (8:00 a. m.): recordatorios de órdenes de compra a los 15 y 30 días.
-import { checkOut, pendingPOs, fetchFxRate, settleFx } from './ops.js';
+import { checkOut, pendingPOs, fetchFxRate, settleFx, inspectReminders } from './ops.js';
 import { notify, usersWithRole } from './notify.js';
 import { localTime, localDate } from './util.js';
 
@@ -43,6 +43,8 @@ export async function runScheduled(env, now = Date.now()) {
 
   // 3. Órdenes de compra (una vez al día, entre 8:00 y 8:04 hora local)
   const t = localTime(env, now);
+  // 5. Revisión de habitaciones libres que llevan un día sin alquilarse (de 7:00 a 18:00)
+  if (t >= '07:00' && t < '18:00') { try { out.inspect_reminders = await inspectReminders(env, now); } catch (e) { console.error('revision', e); } }
   if (t >= (env.PO_REMINDER_TIME || '08:00') && t < addMin(env.PO_REMINDER_TIME || '08:00', 5)) {
     out.po_reminders = await poReminders(env, now);
   }

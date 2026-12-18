@@ -177,6 +177,7 @@ export async function listRooms(env, user, hotelId) {
     `SELECT r.id, r.number, r.status, r.updated_at,
             s.id AS stay_id, s.guest, s.kind, s.check_in_at, s.due_out_at, s.nights, s.hours, s.rate, s.room_type, s.company,
             (SELECT COUNT(*) FROM issues i WHERE i.room_id = r.id AND i.status = 'abierta') AS open_issues,
+            (SELECT MAX(c.finished_at) FROM cleanings c WHERE c.room_id = r.id) AS last_check_at,
             (SELECT c.started_at FROM cleanings c WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_started_at,
             (SELECT u.name FROM cleanings c JOIN users u ON u.id = c.started_by WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_by,
             (SELECT COALESCE(SUM(x.amount - x.paid_amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.settled_at IS NULL) AS pending_balance,
@@ -524,12 +525,73 @@ export async function cleanFinish(env, user, roomId, form = null) {
   return { ok: true };
 }
 
+/** Revisión de una habitación libre (contrachequeo): 3 fotos y "Sin novedades" o comentario. No cambia su estado. */
+export async function inspectRoom(env, user, roomId, form) {
+  const room = await getRoom(env, roomId);
+  requireRole(user, room.hotel_id, 'limpieza', 'recepcion');
+  if (room.status !== 'libre' && room.status !== 'bloqueada') throw bad('Solo se revisan habitaciones libres. Si está sucia, usa Empezar limpieza.');
+  const files = {};
+  for (const k of Object.keys(CLEAN_PHOTOS)) { const f = form?.get(k); if (f && f.size) files[k] = f; }
+  const noIssues = form?.get('sin_novedades') === '1' ? 1 : 0;
+  const comment = cleanStr(form?.get('comentario'), 500) || null;
+  const missing = Object.keys(CLEAN_PHOTOS).filter((k) => !files[k]).map((k) => CLEAN_PHOTOS[k].toLowerCase());
+  if (missing.length) throw bad(`Falta la foto de: ${missing.join(', ')}.`);
+  if (!noIssues && !comment) throw bad('Marca "Sin novedades" o escribe cómo está la habitación.');
+  for (const f of Object.values(files)) {
+    if (f.size > 8 * 1024 * 1024) throw bad('Una foto pesa más de 8 MB.');
+    if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(f.type)) throw bad('Las fotos deben ser JPG, PNG, WEBP o HEIC.');
+  }
+  if (!env.PHOTOS) throw bad('El almacenamiento de fotos no está configurado.');
+  const now = Date.now();
+  const r = await env.DB.prepare(`INSERT INTO cleanings (hotel_id, room_id, requested_at, source, started_at, started_by, finished_at, finished_by, no_issues, comment)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(room.hotel_id, room.id, now, 'revision', now, user.id, now, user.id, noIssues, comment).run();
+  const cid = r.meta.last_row_id;
+  for (const [k, f] of Object.entries(files)) {
+    const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' }[f.type] || 'jpg';
+    const key = `limpieza/${room.hotel_id}/${room.id}/rev${cid}-${k}-${now}.${ext}`;
+    await env.PHOTOS.put(key, f.stream(), { httpMetadata: { contentType: f.type } });
+    await env.DB.prepare('INSERT INTO cleaning_photos (cleaning_id, hotel_id, room_id, kind, r2_key, created_at, created_by) VALUES (?,?,?,?,?,?,?)')
+      .bind(cid, room.hotel_id, room.id, k, key, now, user.id).run();
+  }
+  await env.DB.prepare('UPDATE rooms SET inspect_notified_at = NULL WHERE id = ?').bind(room.id).run();
+  if (!noIssues) {
+    await notify(env, await usersWithRole(env, room.hotel_id, ['recepcion']), {
+      title: `Revisión · habitación ${room.number}`, body: `Novedad: ${comment}`, url: `#/hotel/${room.hotel_id}/recepcion`,
+    });
+  }
+  await audit(env, user, 'revision_habitacion', 'room', room.id, { hotel: room.hotel_id, sin_novedades: !!noIssues, comentario: comment });
+  return { ok: true };
+}
+
+/** Habitaciones libres que llevan más de un día sin alquilarse ni revisarse: aviso a limpieza (una vez por día). */
+export async function inspectReminders(env, now = Date.now()) {
+  const DAY = 86400000;
+  const { results } = await env.DB.prepare(
+    `SELECT r.id, r.number, r.hotel_id, r.inspect_notified_at,
+            MAX(r.updated_at, COALESCE((SELECT MAX(c.finished_at) FROM cleanings c WHERE c.room_id = r.id), 0)) AS last_seen
+       FROM rooms r JOIN hotels h ON h.id = r.hotel_id
+      WHERE h.clean_photos = 1 AND h.demo_of IS NULL AND r.status = 'libre'`).all();
+  const due = results.filter((r) => now - r.last_seen >= DAY && (!r.inspect_notified_at || r.inspect_notified_at < r.last_seen || now - r.inspect_notified_at >= DAY));
+  const byHotel = new Map();
+  for (const r of due) { if (!byHotel.has(r.hotel_id)) byHotel.set(r.hotel_id, []); byHotel.get(r.hotel_id).push(r); }
+  for (const [hid, rooms] of byHotel) {
+    const nums = rooms.map((r) => r.number).join(', ');
+    await notify(env, await usersWithRole(env, hid, ['limpieza']), {
+      title: rooms.length === 1 ? `Revisar habitación ${nums}` : `Revisar ${rooms.length} habitaciones`,
+      body: `${rooms.length === 1 ? 'La habitación' : 'Las habitaciones'} ${nums} ${rooms.length === 1 ? 'lleva' : 'llevan'} un día sin alquilarse. Ve a revisarla${rooms.length === 1 ? '' : 's'} y toma las fotos de cómo está${rooms.length === 1 ? '' : 'n'}.`,
+      url: `#/hotel/${hid}/limpieza`,
+    });
+    for (const r of rooms) await env.DB.prepare('UPDATE rooms SET inspect_notified_at = ? WHERE id = ?').bind(now, r.id).run();
+  }
+  return due.length;
+}
+
 /** Últimas limpiezas de una habitación con sus fotos y comentario (recepción, contabilidad o gerencia del hotel). */
 export async function roomCleanings(env, user, roomId) {
   const room = await getRoom(env, roomId);
   requireRole(user, room.hotel_id, 'recepcion', 'limpieza', 'contabilidad');
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.finished_at, c.no_issues, c.comment, u.name AS by_name FROM cleanings c LEFT JOIN users u ON u.id = c.finished_by
+    `SELECT c.id, c.finished_at, c.no_issues, c.comment, c.source, u.name AS by_name FROM cleanings c LEFT JOIN users u ON u.id = c.finished_by
       WHERE c.room_id = ? AND c.finished_at IS NOT NULL ORDER BY c.finished_at DESC LIMIT 5`).bind(room.id).all();
   for (const c of results) {
     c.photos = (await env.DB.prepare('SELECT id, kind FROM cleaning_photos WHERE cleaning_id = ? ORDER BY id').bind(c.id).all()).results
