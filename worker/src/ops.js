@@ -37,6 +37,8 @@ export function isCreditCompany(h, company) {
 }
 /** Los precios de empresas de crédito solo los ve contabilidad (y gerencia/administración). */
 const seesCompanyPrices = (user, hotelId) => can(user, hotelId, 'contabilidad');
+/** Cobro pendiente que recepción puede ver: de cliente natural (sin empresa) y registrado después del corte del hotel. */
+export const receptionSeesPending = (hotel, s) => !String(s.company || '').trim() && (!hotel.pending_after_id || s.id > hotel.pending_after_id);
 
 async function getRoom(env, roomId) {
   const r = await env.DB.prepare('SELECT * FROM rooms WHERE id = ?').bind(Number(roomId)).first();
@@ -181,6 +183,8 @@ export async function listRooms(env, user, hotelId) {
             (SELECT c.started_at FROM cleanings c WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_started_at,
             (SELECT u.name FROM cleanings c JOIN users u ON u.id = c.started_by WHERE c.room_id = r.id AND c.finished_at IS NULL ORDER BY c.id DESC LIMIT 1) AS cleaning_by,
             (SELECT COALESCE(SUM(x.amount - x.paid_amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.settled_at IS NULL) AS pending_balance,
+            (SELECT COALESCE(SUM(x.amount - x.paid_amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.pay = 'Pendiente' AND x.voided_at IS NULL AND x.settled_at IS NULL
+                AND x.id > COALESCE((SELECT pending_after_id FROM hotels WHERE id = r.hotel_id), 0)) AS pending_recent,
             (SELECT x.pay FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind IN ('hospedaje','hora') ORDER BY x.id DESC LIMIT 1) AS pay,
             (SELECT COALESCE(SUM(x.amount), 0) FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind <> 'abono') AS stay_total,
             (SELECT COALESCE(SUM(CASE WHEN x.pay = 'Pendiente' THEN x.paid_amount ELSE x.amount END), 0) FROM sales x WHERE x.stay_id = s.id AND x.voided_at IS NULL AND x.kind <> 'abono') AS paid_total,
@@ -209,6 +213,8 @@ export async function listRooms(env, user, hotelId) {
     if (r.stay_id && r.kind === 'noche') r.nights_so_far = Math.max(0, Math.min(r.nights, daysBetween(localDate(env, r.check_in_at), localDate(env))));
     if (!showGuest) { r.guest = r.guest ? 'Ocupada' : null; r.id_docs = r.signed = null; r.rate = null; r.pay = null; r.pending_balance = 0; r.company = null; r.stay_total = r.paid_total = null; }
     else if (!showCompany && isCreditCompany(hotel, r.company)) { r.rate = null; r.pending_balance = 0; r.credit = true; r.stay_total = r.paid_total = null; }
+    else if (!showCompany) r.pending_balance = String(r.company || '').trim() ? 0 : r.pending_recent;
+    delete r.pending_recent;
     return r;
   });
 }
@@ -561,6 +567,34 @@ export async function inspectRoom(env, user, roomId, form) {
   }
   await audit(env, user, 'revision_habitacion', 'room', room.id, { hotel: room.hotel_id, sin_novedades: !!noIssues, comentario: comment });
   return { ok: true };
+}
+
+/** Recordatorio a recepción de cobros pendientes de clientes naturales (cada N horas por cuenta). */
+export async function pendingReminders(env, now = Date.now()) {
+  const { results: hotels } = await env.DB.prepare('SELECT * FROM hotels WHERE pending_remind_hours > 0 AND demo_of IS NULL').all();
+  let n = 0;
+  for (const hotel of hotels) {
+    const every = hotel.pending_remind_hours * 3600000;
+    const { results } = await env.DB.prepare(
+      `SELECT id, ts, local_date, room, concept, company, amount, paid_amount, pending_remind_at FROM sales
+        WHERE hotel_id = ? AND pay = 'Pendiente' AND voided_at IS NULL AND settled_at IS NULL AND parent_id IS NULL AND amount > paid_amount + 0.009
+        ORDER BY ts`).bind(hotel.id).all();
+    const due = results.filter((s) => receptionSeesPending(hotel, s) && now - s.ts >= 2 * 3600000 && (!s.pending_remind_at || now - s.pending_remind_at >= every));
+    if (!due.length) continue;
+    const total = due.reduce((a, s) => a + s.amount - s.paid_amount, 0);
+    const who = due.slice(0, 4).map((s) => `${s.room ? `Hab. ${s.room}` : s.concept.split(' · ')[0]} L ${Math.round((s.amount - s.paid_amount) * 100) / 100}`).join(' · ');
+    await notify(env, await usersWithRole(env, hotel.id, ['recepcion']), {
+      title: due.length === 1 ? 'Recuerda cobrar' : `Recuerda cobrar · ${due.length} cuentas`,
+      body: `${who}${due.length > 4 ? ` y ${due.length - 4} más` : ''}. Total pendiente: L ${Math.round(total * 100) / 100}. Registra el pago en Pendientes.`,
+      url: `#/hotel/${hotel.id}/recepcion`,
+    });
+    for (let i = 0; i < due.length; i += 90) {
+      const part = due.slice(i, i + 90).map((s) => s.id);
+      await env.DB.prepare(`UPDATE sales SET pending_remind_at = ? WHERE id IN (${part.map(() => '?').join(',')})`).bind(now, ...part).run();
+    }
+    n += due.length;
+  }
+  return n;
 }
 
 /** Habitaciones libres que llevan más de un día sin alquilarse ni revisarse: aviso a limpieza (una vez por día). */
@@ -920,7 +954,7 @@ export async function listPending(env, user, hotelId) {
   ).bind(hotelId).all();
   if (!seesCompanyPrices(user, hotelId)) {
     const hotel = await getHotel(env, hotelId);
-    for (let i = results.length - 1; i >= 0; i--) if (isCreditCompany(hotel, results[i].company)) results.splice(i, 1);
+    for (let i = results.length - 1; i >= 0; i--) if (!receptionSeesPending(hotel, results[i])) results.splice(i, 1);
   }
   if (!results.length) return [];
   const ids = results.map((r) => r.id);

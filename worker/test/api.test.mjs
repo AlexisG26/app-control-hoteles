@@ -6,7 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { createD1 } from './d1-shim.mjs';
 import worker from '../src/index.js';
 import { runScheduled } from '../src/cron.js';
-import { inspectReminders } from '../src/ops.js';
+import { inspectReminders, pendingReminders } from '../src/ops.js';
 import { localDate, localToUtc, addDays, b64u, enc } from '../src/util.js';
 
 const ORIGIN = 'https://dueno.github.io';
@@ -980,6 +980,35 @@ test('DEMO de Prado Alto: práctica aparte, sin clientes reales y se puede vacia
   assert.equal((await api('POST', '/api/hotels/prado_demo/demo-reset', { token: recep })).status, 200);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM stays WHERE hotel_id = 'prado_demo'").first()).n, 0);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE hotel_id = 'prado_demo' AND status <> 'libre'").first()).n, 0);
+});
+
+test('recepción de Prado Alto: solo cobros pendientes de clientes naturales, desde el corte, con recordatorio', async () => {
+  const free = (await env.DB.prepare("SELECT number FROM rooms WHERE hotel_id = 'prado' AND status = 'libre' ORDER BY sort DESC LIMIT 3").all()).results.map((r) => r.number);
+  const go = async (n, guest, company) => {
+    const r = await api('POST', '/api/hotels/prado/checkin', { token: owner, body: { room_id: await roomId('prado', n), guest, company, kind: 'noche', nights: 1, rate: 900, pay: 'Pendiente' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  };
+  await go(free[0], 'Deuda Vieja');
+  const oldId = (await env.DB.prepare("SELECT MAX(id) AS id FROM sales WHERE concept LIKE '%Deuda Vieja%'").first()).id;
+  await env.DB.prepare("UPDATE hotels SET pending_after_id = ?, pending_remind_hours = 4 WHERE id = 'prado'").bind(oldId).run();
+  await go(free[1], 'Cliente Natural');
+  await go(free[2], 'Empleado X', 'Constructora Uno');
+  const mine = await api('GET', '/api/hotels/prado/pending', { token: recep });
+  assert.ok(mine.data.some((x) => x.concept.includes('Cliente Natural')));
+  assert.ok(!mine.data.some((x) => x.company), 'recepción no ve empresas');
+  assert.ok(!mine.data.some((x) => x.id <= oldId), 'recepción no ve lo anterior al corte');
+  const all = await api('GET', '/api/hotels/prado/pending', { token: owner });
+  assert.ok(all.data.some((x) => x.concept.includes('Empleado X')) && all.data.some((x) => x.concept.includes('Deuda Vieja')), 'el dueño sigue viendo todo');
+  const rooms = (await api('GET', '/api/hotels/prado/rooms', { token: recep })).data;
+  assert.equal(rooms.find((r) => r.number === free[0]).pending_balance, 0);
+  assert.equal(rooms.find((r) => r.number === free[2]).pending_balance, 0);
+  assert.ok(rooms.find((r) => r.number === free[1]).pending_balance > 0);
+  // Recordatorio: a las 2 horas y luego cada 4
+  const later = Date.now() + 3 * 3600000;
+  assert.equal(await pendingReminders(env, later), 1);
+  assert.equal(await pendingReminders(env, later + 3600000), 0);
+  assert.equal(await pendingReminders(env, later + 5 * 3600000), 1);
+  await env.DB.prepare("UPDATE hotels SET pending_after_id = NULL, pending_remind_hours = NULL WHERE id = 'prado'").run();
 });
 
 test('revisión de habitaciones libres en ProKinto: fotos aunque esté lista y aviso al pasar un día', async () => {
