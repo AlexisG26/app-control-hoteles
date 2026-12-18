@@ -569,7 +569,7 @@ export async function inspectRoom(env, user, roomId, form) {
   return { ok: true };
 }
 
-/** Recordatorio a recepción de cobros pendientes de clientes naturales (cada N horas por cuenta). */
+/** Recordatorio a recepción de cobros pendientes de clientes naturales: cuando la cuenta cumple N horas y luego cada N horas. */
 export async function pendingReminders(env, now = Date.now()) {
   const { results: hotels } = await env.DB.prepare('SELECT * FROM hotels WHERE pending_remind_hours > 0 AND demo_of IS NULL').all();
   let n = 0;
@@ -579,7 +579,7 @@ export async function pendingReminders(env, now = Date.now()) {
       `SELECT id, ts, local_date, room, concept, company, amount, paid_amount, pending_remind_at FROM sales
         WHERE hotel_id = ? AND pay = 'Pendiente' AND voided_at IS NULL AND settled_at IS NULL AND parent_id IS NULL AND amount > paid_amount + 0.009
         ORDER BY ts`).bind(hotel.id).all();
-    const due = results.filter((s) => receptionSeesPending(hotel, s) && now - s.ts >= 2 * 3600000 && (!s.pending_remind_at || now - s.pending_remind_at >= every));
+    const due = results.filter((s) => receptionSeesPending(hotel, s) && now - s.ts >= every && (!s.pending_remind_at || now - s.pending_remind_at >= every));
     if (!due.length) continue;
     const total = due.reduce((a, s) => a + s.amount - s.paid_amount, 0);
     const who = due.slice(0, 4).map((s) => `${s.room ? `Hab. ${s.room}` : s.concept.split(' · ')[0]} L ${Math.round((s.amount - s.paid_amount) * 100) / 100}`).join(' · ');

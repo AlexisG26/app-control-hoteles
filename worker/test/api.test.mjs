@@ -1004,10 +1004,12 @@ test('recepción de Prado Alto: solo cobros pendientes de clientes naturales, de
   assert.equal(rooms.find((r) => r.number === free[2]).pending_balance, 0);
   assert.ok(rooms.find((r) => r.number === free[1]).pending_balance > 0);
   // Recordatorio: a las 2 horas y luego cada 4
-  const later = Date.now() + 3 * 3600000;
+  await env.DB.prepare("UPDATE hotels SET pending_remind_hours = 24 WHERE id = 'prado'").run();
+  assert.equal(await pendingReminders(env, Date.now() + 3 * 3600000), 0, 'no antes de un día');
+  const later = Date.now() + 25 * 3600000;
   assert.equal(await pendingReminders(env, later), 1);
-  assert.equal(await pendingReminders(env, later + 3600000), 0);
-  assert.equal(await pendingReminders(env, later + 5 * 3600000), 1);
+  assert.equal(await pendingReminders(env, later + 5 * 3600000), 0);
+  assert.equal(await pendingReminders(env, later + 25 * 3600000), 1);
   await env.DB.prepare("UPDATE hotels SET pending_after_id = NULL, pending_remind_hours = NULL WHERE id = 'prado'").run();
 });
 
