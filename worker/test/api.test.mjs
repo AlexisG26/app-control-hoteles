@@ -982,6 +982,54 @@ test('DEMO de Prado Alto: práctica aparte, sin clientes reales y se puede vacia
   assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE hotel_id = 'prado_demo' AND status <> 'libre'").first()).n, 0);
 });
 
+test('orden de compra 439744: recepción solo elige la habitación, noches y factura automáticas, reconfirmación diaria', async () => {
+  const list = await api('GET', '/api/hotels/prado/po-reservations', { token: recep });
+  assert.equal(list.status, 200, JSON.stringify(list.data));
+  const res = list.data.reservations.find((r) => r.po === '439744');
+  assert.ok(res, 'la orden viene cargada');
+  assert.equal(res.rooms.length, 2);
+  assert.equal(res.rooms[0].guests, 'Edgardo Arturo y Misael Alfredo');
+  assert.equal(res.rooms[0].nights, 2);
+  const free = (await env.DB.prepare("SELECT id, number FROM rooms WHERE hotel_id = 'prado' AND status = 'libre' ORDER BY sort LIMIT 1").first());
+  const a = await api('POST', `/api/po-rooms/${res.rooms[0].id}/assign`, { token: recep, body: { room_id: free.id } });
+  assert.equal(a.status, 200, JSON.stringify(a.data));
+  const st = await env.DB.prepare('SELECT * FROM stays WHERE id = ?').bind(a.data.stay_id).first();
+  assert.equal(st.nights, 2); assert.equal(st.company, 'Grupo Comidas'); assert.equal(st.rate, 1700); assert.equal(st.room_type, 'Doble');
+  const sale = await env.DB.prepare('SELECT * FROM sales WHERE stay_id = ?').bind(st.id).first();
+  assert.equal(sale.pay, 'Pendiente'); assert.equal(sale.po, '439744'); assert.equal(sale.amount, 3400);
+  const again = await api('POST', `/api/po-rooms/${res.rooms[0].id}/assign`, { token: recep, body: { room_id: free.id } });
+  assert.equal(again.status, 400);
+  // Recepción no ve el precio ni el cobro de la empresa
+  const pend = await api('GET', '/api/hotels/prado/pending', { token: recep });
+  assert.ok(!pend.data.some((x) => x.stay_id === st.id));
+  // Factura en borrador con la orden
+  const d = await api('GET', '/api/hotels/prado/invoices/draft', { token: owner });
+  assert.ok(JSON.stringify(d.data).includes('439744'));
+  // Reconfirmación: ya confirmada hoy al entrar; mañana pide confirmar
+  let l2 = await api('GET', '/api/hotels/prado/po-reservations', { token: recep });
+  assert.equal(l2.data.stays.find((x) => x.stay_id === st.id).needs_confirm, false);
+  await env.DB.prepare("UPDATE stays SET confirmed_on = '2026-01-01' WHERE id = ?").bind(st.id).run();
+  l2 = await api('GET', '/api/hotels/prado/po-reservations', { token: recep });
+  assert.equal(l2.data.stays.find((x) => x.stay_id === st.id).needs_confirm, true);
+  const c = await api('POST', `/api/stays/${st.id}/confirm`, { token: recep, body: {} });
+  assert.equal(c.status, 200);
+  // Sin nombre: la segunda habitación necesita nombre si se borra
+  const deny = await api('POST', `/api/hotels/prado/po-reservations`, { token: recep, body: { company: 'X', po: '1', rooms: [{ nights: 1 }] } });
+  assert.equal(deny.status, 403);
+  const mk = await api('POST', `/api/hotels/prado/po-reservations`, { token: owner, body: { company: 'Grupo Comidas', po: '500', rooms: [{ room_type: 'Sencilla', nights: 3 }] } });
+  assert.equal(mk.status, 200);
+  const l3 = await api('GET', '/api/hotels/prado/po-reservations', { token: recep });
+  const slot = l3.data.reservations.find((r) => r.po === '500').rooms[0];
+  const free2 = (await env.DB.prepare("SELECT id FROM rooms WHERE hotel_id = 'prado' AND status = 'libre' ORDER BY sort LIMIT 1").first());
+  assert.equal((await api('POST', `/api/po-rooms/${slot.id}/assign`, { token: recep, body: { room_id: free2.id } })).status, 400);
+  assert.equal((await api('POST', `/api/po-rooms/${slot.id}/assign`, { token: recep, body: { room_id: free2.id, guest: 'Juan de Comidas' } })).status, 200);
+  // Dejar libres las habitaciones para las otras pruebas
+  for (const id of [free.id, free2.id]) {
+    await env.DB.prepare("UPDATE stays SET checked_out_at = ?, checkout_mode = 'manual' WHERE room_id = ? AND checked_out_at IS NULL").bind(Date.now(), id).run();
+    await env.DB.prepare("UPDATE rooms SET status = 'libre', current_stay_id = NULL WHERE id = ?").bind(id).run();
+  }
+});
+
 test('recepción de Prado Alto: solo cobros pendientes de clientes naturales, desde el corte, con recordatorio', async () => {
   const free = (await env.DB.prepare("SELECT number FROM rooms WHERE hotel_id = 'prado' AND status = 'libre' ORDER BY sort DESC LIMIT 3").all()).results.map((r) => r.number);
   const go = async (n, guest, company) => {

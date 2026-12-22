@@ -645,6 +645,7 @@ async function viewRecepcion(h) {
     api('GET', `/api/hotels/${h.id}/sales?from=${today}&to=${today}`),
     api('GET', `/api/hotels/${h.id}/pending`),
   ]);
+  const po = await api('GET', `/api/hotels/${h.id}/po-reservations`).catch(() => ({ reservations: [], stays: [] }));
   const cnt = { libre: 0, ocupada: 0, por_limpiar: 0, limpiando: 0, bloqueada: 0 };
   rooms.forEach((r) => cnt[r.status]++);
   const live = sales.filter((s) => !s.voided_at && s.pay !== 'Pendiente');
@@ -656,6 +657,7 @@ async function viewRecepcion(h) {
     <div class="tiles status">
       ${['libre', 'ocupada', 'por_limpiar', 'limpiando', 'bloqueada'].map((k) => `<div class="tile s-${k}"><b>${cnt[k]}</b><span>${statusLabel[k]}</span></div>`).join('')}
     </div>
+    ${poPanel(h, po)}
     <section>
       <div class="sec-head"><h2>Habitaciones</h2><span class="hint">Salida automática a las ${esc(h.checkout_time)}</span></div>
       <div class="board">${rooms.map((r) => {
@@ -686,10 +688,86 @@ async function viewRecepcion(h) {
 
   app.querySelectorAll('[data-room]').forEach((b) => { b.onclick = () => roomSheet(h, rooms.find((r) => r.id === +b.dataset.room)); });
   $('extra').onclick = () => extraSheet(h);
+  bindPo(h, po, rooms);
   bindVoid(h);
   bindPending(h, pending);
   bindProofs();
   autoRefresh();
+}
+
+// ---------------- Reservas por orden de compra ----------------
+function poPanel(h, po) {
+  const open = po.reservations.flatMap((r) => r.rooms.filter((x) => !x.stay_id).map((x) => ({ ...x, res: r })));
+  const conf = po.stays.filter((x) => x.needs_confirm);
+  const owner = has(h.id, 'contabilidad');
+  if (!open.length && !conf.length && !owner) return '';
+  return `<section class="panel po-panel">
+    <div class="sec-head"><h2>Órdenes de compra</h2>${owner ? '<button class="btn ghost sm" id="poNew">+ Nueva orden</button>' : ''}</div>
+    ${open.length ? `<p class="hint" style="margin-top:-6px">Habitaciones reservadas por empresas. Cuando lleguen, elige en qué habitación van: las noches y la factura se llevan solas.</p>
+    <ul class="list">${open.map((x) => `<li class="po-slot">
+      <div><b>${esc(x.guests || 'Huéspedes de ' + x.res.company)}</b>
+        <p class="hint">${esc(x.res.company)} · OC ${esc(x.res.po)} · ${esc(x.room_type || 'Habitación')} · ${x.nights} noche${x.nights === 1 ? '' : 's'}${x.res.unit ? ' · ' + esc(x.res.unit) : ''}</p></div>
+      <button class="btn" data-poslot="${x.id}">Asignar habitación</button>
+      ${owner ? `<button class="icon-btn" data-podel="${x.res.id}" aria-label="Quitar la orden ${esc(x.res.po)}" title="Quitar orden">✕</button>` : ''}</li>`).join('')}</ul>` : (owner && !conf.length ? '<p class="hint">No hay órdenes por asignar.</p>' : '')}
+    ${conf.length ? `<h3 style="margin:14px 0 6px">Confirma que siguen hospedados</h3>
+    <ul class="list">${conf.map((x) => `<li class="po-slot">
+      <span class="num">${esc(x.room)}</span>
+      <div><b>${esc(x.guest)}</b><p class="hint">${esc(x.company || '')} · OC ${esc(x.po)} · sale ${hnShort(x.due_out_at)}</p></div>
+      <button class="btn" data-pook="${x.stay_id}">Siguen aquí</button>
+      <button class="btn ghost" data-poout="${x.room_id}">Ya salieron</button></li>`).join('')}</ul>` : ''}
+  </section>`;
+}
+
+function bindPo(h, po, rooms) {
+  const slots = po.reservations.flatMap((r) => r.rooms.map((x) => ({ ...x, res: r })));
+  app.querySelectorAll('[data-poslot]').forEach((b) => { b.onclick = () => poAssignSheet(h, slots.find((x) => x.id === +b.dataset.poslot), rooms); });
+  app.querySelectorAll('[data-pook]').forEach((b) => { b.onclick = async () => { b.disabled = true; try { await api('POST', `/api/stays/${b.dataset.pook}/confirm`, {}); toast('Confirmado'); } catch (e) { toast(e.message); } render(); }; });
+  app.querySelectorAll('[data-poout]').forEach((b) => { b.onclick = () => roomSheet(h, rooms.find((r) => r.id === +b.dataset.poout)); });
+  app.querySelectorAll('[data-podel]').forEach((b) => { b.onclick = async () => { if (!confirm('¿Quitar esta orden de compra de la lista? Las habitaciones ya asignadas no cambian.')) return; try { await api('DELETE', `/api/po-reservations/${b.dataset.podel}`); toast('Orden quitada'); } catch (e) { toast(e.message); } render(); }; });
+  if ($('poNew')) $('poNew').onclick = () => poNewSheet(h);
+}
+
+function poAssignSheet(h, x, rooms) {
+  const free = rooms.filter((r) => r.status === 'libre');
+  sheet(`<h3>Asignar habitación</h3>
+    <p class="hint">${esc(x.res.company)} · OC ${esc(x.res.po)} · ${esc(x.room_type || 'Habitación')} · <b>${x.nights} noche${x.nights === 1 ? '' : 's'}</b> · sale ${hnDay(parseD(addDays(hnDate(), x.nights)))}, ${esc(h.checkout_time)}</p>
+    ${free.length ? `<label>Habitación<div class="board mini">${free.map((r) => `<button type="button" class="key k-libre" data-pick="${r.id}" aria-pressed="false"><span class="num">${esc(r.number)}</span></button>`).join('')}</div></label>` : '<p class="warn">No hay habitaciones libres ahora.</p>'}
+    <label>Huéspedes<input id="po-g" value="${esc(x.guests || '')}" placeholder="Nombre de los huéspedes" autocomplete="off"></label>
+    ${x.guests ? '' : `<p class="hint">La orden no trae nombres: escribe el de quien llega (dice que viene de ${esc(x.res.company)}).</p>`}
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok" disabled>Registrar entrada</button></div>`, () => {
+    let pick = null;
+    $('c').onclick = closeSheet;
+    document.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => { pick = +b.dataset.pick; document.querySelectorAll('[data-pick]').forEach((y) => y.setAttribute('aria-pressed', y === b)); $('ok').disabled = false; }; });
+    $('ok').onclick = (e) => act(e.target, async () => {
+      const guest = $('po-g').value.trim();
+      if (!guest) throw new Error('Escribe el nombre de los huéspedes.');
+      const res = await api('POST', `/api/po-rooms/${x.id}/assign`, { room_id: pick, guest });
+      const r = rooms.find((y) => y.id === pick);
+      if (h.guest_docs) await afterCheckinDocs(h, r, res.stay_id, guest);
+      return res;
+    }, 'Entrada registrada');
+  });
+}
+
+function poNewSheet(h) {
+  const types = roomTypes(h);
+  const companies = h.companies || [];
+  const line = () => `<div class="row po-line"><select class="po-t">${types.map((t) => `<option>${esc(t)}</option>`).join('')}</select><input class="po-n" type="number" min="1" value="1" style="max-width:80px" aria-label="Noches"><input class="po-gs" placeholder="Huéspedes (opcional)"></div>`;
+  sheet(`<h3>Nueva orden de compra</h3>
+    <label>Empresa<input id="po-co" list="po-cos" value="${esc(companies[0] || '')}"><datalist id="po-cos">${companies.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+    <label>N.º de orden<input id="po-no" inputmode="numeric"></label>
+    <label>Unidad / observación<input id="po-u" placeholder="Ej. Operaciones China Wok"></label>
+    <p class="hint">Una línea por habitación: tipo, noches y huéspedes.</p>
+    <div id="po-lines">${line()}</div>
+    <button class="btn ghost" id="po-add">+ Otra habitación</button>
+    <div class="row"><button class="btn ghost" id="c">Cancelar</button><button class="btn" id="ok">Guardar orden</button></div>`, () => {
+    $('c').onclick = closeSheet;
+    $('po-add').onclick = () => $('po-lines').insertAdjacentHTML('beforeend', line());
+    $('ok').onclick = (e) => act(e.target, () => api('POST', `/api/hotels/${h.id}/po-reservations`, {
+      company: $('po-co').value.trim(), po: $('po-no').value.trim(), unit: $('po-u').value.trim(),
+      rooms: [...document.querySelectorAll('.po-line')].map((l) => ({ room_type: l.querySelector('.po-t').value, nights: +l.querySelector('.po-n').value, guests: l.querySelector('.po-gs').value.trim() })),
+    }), 'Orden guardada');
+  });
 }
 
 // ---------------- Pagos pendientes ----------------

@@ -4,6 +4,7 @@
 // 3. Una vez al día (8:00 a. m.): recordatorios de órdenes de compra a los 15 y 30 días.
 import { checkOut, pendingPOs, fetchFxRate, settleFx, inspectReminders, pendingReminders } from './ops.js';
 import { notify, usersWithRole } from './notify.js';
+import { poConfirmReminders } from './poreservations.js';
 import { localTime, localDate } from './util.js';
 
 export async function runScheduled(env, now = Date.now()) {
@@ -47,6 +48,8 @@ export async function runScheduled(env, now = Date.now()) {
   // 6. Recordatorio de cobros pendientes de clientes naturales a recepción (de 8:00 a 20:00)
   if (t >= '08:00' && t < '20:00') { try { out.pending_reminders = await pendingReminders(env, now); } catch (e) { console.error('cobros', e); } }
   if (t >= '07:00' && t < '18:00') { try { out.inspect_reminders = await inspectReminders(env, now); } catch (e) { console.error('revision', e); } }
+  // 7. Reconfirmar huéspedes de órdenes de compra (9:00)
+  if (t >= '09:00' && t < '09:05') { try { out.po_confirm = await poConfirmReminders(env); } catch (e) { console.error('confirmar', e); } }
   if (t >= (env.PO_REMINDER_TIME || '08:00') && t < addMin(env.PO_REMINDER_TIME || '08:00', 5)) {
     out.po_reminders = await poReminders(env, now);
   }

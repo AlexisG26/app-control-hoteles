@@ -8,6 +8,7 @@ import {
   hotelConfig, pastStay, listRooms, checkIn, extendStay, editStay, stayInfo, cancelStay, changeSalePay, setSaleUsd, setFxRate, latestFx, checkOut, cleanStart, cleanFinish, roomCleanings, cleaningPhoto, inspectRoom, markDirty, reportIssue, listIssues, resolveIssue, issuePhoto,
   addExtraSale, listSales, voidSale, poUpdate, pendingPOs, listPending, payPending, saleProof, PAY_NOW, overview, financeReport, compareFinance, getHotel, audit, PAY,
 } from './ops.js';
+import { listPoReservations, createPoReservation, deletePoReservation, assignPoRoom, confirmPoStay } from './poreservations.js';
 import { runScheduled } from './cron.js';
 import { listHistory, historyDetail } from './history.js';
 import { listGuests, guestDetail, updateGuest, mergeGuest, searchGuests } from './guests.js';
@@ -144,6 +145,11 @@ on('GET', '/api/issues/:id/photo', async ({ env, user, p }) => issuePhoto(env, u
 on('POST', '/api/hotels/:hotel/sales', async ({ req, env, user, p }) => json(await addExtraSale(env, user, p.hotel, await body(req))));
 on('GET', '/api/hotels/:hotel/sales', async ({ env, user, p, url }) => json(await listSales(env, user, p.hotel, url.searchParams.get('from'), url.searchParams.get('to'))));
 on('POST', '/api/sales/:id/void', async ({ req, env, user, p }) => json(await voidSale(env, user, p.id, await body(req))));
+on('GET', '/api/hotels/:hotel/po-reservations', async ({ env, user, p }) => json(await listPoReservations(env, user, p.hotel)));
+on('POST', '/api/hotels/:hotel/po-reservations', async ({ req, env, user, p }) => json(await createPoReservation(env, user, p.hotel, await body(req))));
+on('DELETE', '/api/po-reservations/:id', async ({ env, user, p }) => json(await deletePoReservation(env, user, p.id)));
+on('POST', '/api/po-rooms/:id/assign', async ({ req, env, user, p }) => json(await assignPoRoom(env, user, p.id, await body(req))));
+on('POST', '/api/stays/:id/confirm', async ({ env, user, p }) => json(await confirmPoStay(env, user, p.id)));
 on('GET', '/api/hotels/:hotel/pending', async ({ env, user, p }) => json(await listPending(env, user, p.hotel)));
 on('POST', '/api/sales/:id/payments', async ({ req, env, user, p }) => {
   const ct = req.headers.get('content-type') || '';
